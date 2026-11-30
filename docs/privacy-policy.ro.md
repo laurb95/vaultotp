@@ -1,0 +1,51 @@
+# Politica de confidențialitate — VaultOTP (otp.bbutech.ro)
+
+> **CIORNĂ. Necesită verificare juridică înainte de publicare.** Câmpurile
+> marcate `[DE CONFIRMAT]` trebuie completate de operator.
+
+**Operator (operator de date):** BBU TECH SRL, CUI 55117742, nr. Reg. Com. J2026042812001, sediul social Șos. Arcu 59, bl. T11, sc. A, et. 3, ap. 13, Iași 700134. Contact: contact@bbutech.ro.
+
+## Pe scurt
+
+VaultOTP este construit astfel încât să știm cât mai puțin despre tine. Nu
+cerem nume, email sau telefon. Codurile tale 2FA sunt criptate în browser, cu o
+cheie derivată din parola ta master, înainte să ajungă la noi. Noi nu avem
+parola și nu putem citi codurile.
+
+## Ce date prelucrăm
+
+| Date | De ce | Cât timp |
+|---|---|---|
+| Cheia publică a passkey-ului, ID-ul lui, contorul de utilizare și numele dispozitivului pe care îl alegi | Autentificare (executarea contractului / furnizarea serviciului) | Cât timp există contul |
+| Date criptate: codurile 2FA, cheia seifului criptată, parametrii de derivare | Furnizarea serviciului; nu le putem decripta | Cât timp există contul |
+| Hash-ul codului de recuperare | Recuperarea contului | Cât timp există contul |
+| Adresa IP și ora evenimentelor de securitate (autentificări, passkey-uri adăugate/șterse, schimbări de parolă) | Securitatea contului; le vezi în Setări → Activitate | 30 de zile |
+| Cookie de sesiune (strict necesar) | Menținerea autentificării | Maxim 12 ore; expiră după 15 minute de inactivitate |
+| Jurnale tehnice ale serverului (IP, URL, cod de răspuns) | Securitate, prevenirea abuzului | [DE CONFIRMAT: perioada de rotație a jurnalelor] |
+
+Nu folosim cookie-uri de analiză sau marketing, nu folosim pixeli de urmărire
+și nu vindem sau transmitem date către terți.
+
+## Unde sunt stocate
+
+[DE CONFIRMAT: furnizorul și țara serverului; dacă este infrastructura proprie BBU Tech, locația centrului de date].
+
+## Drepturile tale
+
+Ai dreptul de acces, rectificare, ștergere, restricționare, portabilitate și
+opoziție (art. 15–21 GDPR), precum și dreptul de a depune plângere la ANSPDCP
+(www.dataprotection.ro).
+
+- **Ștergere:** Setări → Cont → Șterge contul elimină imediat de pe server
+  passkey-urile, codurile criptate și istoricul. [DE CONFIRMAT: perioada de
+  retenție a copiilor de rezervă ale serverului.]
+- **Portabilitate:** Setări → Backup → Export criptat.
+- Pentru orice altă cerere: contact@bbutech.ro.
+
+Pentru că nu îți cerem identitatea, la o cerere prin email este posibil să te
+rugăm să dovedești că deții contul (de exemplu, autentificându-te cu passkey-ul).
+
+## Limitări pe care trebuie să le cunoști
+
+Dacă pierzi parola master, nimeni, nici noi, nu poate decripta codurile. Codul
+de recuperare îți permite doar să înregistrezi un passkey nou.

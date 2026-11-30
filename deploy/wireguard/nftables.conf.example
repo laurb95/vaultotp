@@ -1,0 +1,19 @@
+# Minimal host firewall: only SSH and WireGuard on the public interface;
+# HTTPS (the vault) only on wg0. Adapt the SSH rule to your setup before loading
+# (nft -f) or you may lock yourself out.
+table inet filter {
+  chain input {
+    type filter hook input priority 0; policy drop;
+    iif lo accept
+    ct state established,related accept
+    ct state invalid drop
+    meta l4proto { icmp, ipv6-icmp } accept
+
+    udp dport 51820 accept                       # WireGuard
+    tcp dport 22 accept                          # SSH (restrict source if possible)
+    iifname "wg0" ip saddr 10.8.0.0/24 tcp dport 443 accept   # VaultOTP via VPN only
+  }
+  chain forward {
+    type filter hook forward priority 0; policy drop;
+  }
+}

@@ -1,0 +1,33 @@
+# Public free-tier instance (e.g. otp.bbutech.ro). No VPN: the app is reachable
+# from the internet, so registration is rate limited and capped in the app.
+{
+	admin off
+	email {$ACME_EMAIL}
+}
+
+{$VAULT_DOMAIN} {
+	# Automatic HTTPS from Let's Encrypt (HTTP-01 on :80, TLS-ALPN on :443).
+	encode zstd gzip
+
+	header {
+		-Server
+		# HSTS is also sent by the app; preload only once you are sure about every subdomain.
+		Strict-Transport-Security "max-age=63072000"
+	}
+
+	# RFC 9116 contact for vulnerability reports.
+	handle /.well-known/security.txt {
+		header Content-Type "text/plain; charset=utf-8"
+		respond <<TXT
+			Contact: mailto:{$SECURITY_CONTACT}
+			Expires: {$SECURITY_TXT_EXPIRES}
+			Preferred-Languages: ro, en
+			Policy: {$SOURCE_URL}/blob/main/SECURITY.md
+			TXT 200
+	}
+
+	# Caddy sets X-Forwarded-For to the real client IP (and ignores client-sent
+	# values, since no trusted_proxies are configured). The app trusts that
+	# header only from 127.0.0.1 (TRUST_PROXY).
+	reverse_proxy 127.0.0.1:3000
+}

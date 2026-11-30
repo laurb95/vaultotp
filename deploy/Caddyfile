@@ -1,0 +1,25 @@
+{
+	admin off
+	# Do not try to bind :80 on all interfaces for HTTP->HTTPS redirects.
+	auto_https disable_redirects
+}
+
+{$VAULT_DOMAIN} {
+	# Listen only on the WireGuard address (e.g. 10.8.0.1). Not reachable from the internet.
+	bind {$VPN_BIND_IP}
+
+	# TLS: passkeys require a certificate the browser trusts.
+	#  Option A (default): Caddy's internal CA. Install Caddy's root certificate
+	#    (caddy-data volume: /data/caddy/pki/authorities/local/root.crt) on every device.
+	#  Option B (recommended for phones): a real domain + ACME DNS-01 challenge.
+	#    Requires a Caddy build with your DNS provider plugin, e.g.:
+	#      tls { dns cloudflare {env.CF_API_TOKEN} }
+	tls internal
+
+	# Defence in depth: reject anything that is not from the VPN subnet.
+	@outside not remote_ip {$ALLOWED_CIDRS_SPACE}
+	respond @outside 403
+
+	header -Server
+	reverse_proxy 127.0.0.1:3000
+}

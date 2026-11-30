@@ -1,0 +1,140 @@
+# VaultOTP
+
+Open-source TOTP authenticator (Google Authenticator replacement) with a
+Bitwarden-style zero-knowledge vault: login **only with a passkey**, 2FA
+secrets encrypted and decrypted **only in the browser** with a master password.
+
+Two ways to run it, same code:
+
+| Mode | Who can sign up | Network | Codes | Config |
+|---|---|---|---|---|
+| **Private** (default) | Only via a one-time token from the server console | VPN only (WireGuard) | up to 1000 | `REGISTRATION=token`, `ALLOWED_CIDRS=<vpn subnet>` |
+| **Public free tier** (e.g. [otp.bbutech.ro](https://otp.bbutech.ro)) | Anyone, with a passkey (no email) | Internet | 5 per account | `REGISTRATION=open`, `ENTRY_LIMIT=5`, `ALLOWED_CIDRS=0.0.0.0/0,::/0` |
+
+## Security model
+
+```
+                         ┌──────────── browser (only place with plaintext) ────────────┐
+master password ─Argon2id(64 MiB, t=3, p=4, random salt)─► master key ─HKDF─► KEK
+                                                                                 │ AES-256-GCM
+                         random 32-byte vault key ◄──────────── unwrap ──────────┘
+                                   │ AES-256-GCM, AAD = entry UUID
+                                   ▼
+                         TOTP entries (issuer, account, secret, params)
+                         └──────────────────────────────────────────────────────────────┘
+server stores: passkey public keys, KDF params, wrapped vault key, ciphertext blobs
+```
+
+| Layer | Control |
+|---|---|
+| Network | Private mode: WireGuard; Caddy binds only to the wg0 address; nftables allows 443 only on wg0; the app itself rejects any IP outside `ALLOWED_CIDRS` (static files included). |
+| Authentication | WebAuthn passkeys only (no passwords sent to the server), user verification **required**, discoverable credentials, single-use challenges (2 min). Phishing-resistant: a passkey only works on the exact domain it was created for. |
+| Enrollment | Private mode: a one-time token printed on the server console (`#setup=` URL fragment, never sent to proxies). Public mode: open sign-up, rate limited per IP (`SIGNUPS_PER_IP_PER_HOUR`) and capped (`MAX_USERS`). |
+| Accounts | Every query is scoped to the session's user; entry IDs are per user (composite key). Max passkeys per account. Account deletion removes passkeys, entries, sessions and events at once. |
+| Recovery | 160-bit recovery code shown once, stored only as SHA-256; rotated on every use; rate limited (5 / 15 min / IP). It registers a new passkey but cannot decrypt the vault. |
+| Data minimisation | No email, no name. Security events (with IP) are deleted after `EVENT_RETENTION_DAYS`. No analytics, no third-party scripts. |
+| Session | Random 256-bit token in `__Host-` cookie (HttpOnly, Secure, SameSite=Strict); only its SHA-256 is stored. 15 min idle / 12 h absolute. |
+| Sensitive actions | Adding/removing a passkey, creating the vault, changing the master password need a passkey verification from the last 5 minutes. |
+| CSRF / XSS | Exact `Origin` check + JSON-only on writes, `Sec-Fetch-Site` check; strict CSP (no inline script/style, no `eval`; only `wasm-unsafe-eval` for Argon2); DOM built with `textContent` only. |
+| Encryption | Argon2id → HKDF-SHA256 → AES-256-GCM. Vault key is a **non-extractable** WebCrypto key. Entries bound to their ID via AAD (server cannot swap them). |
+| KDF downgrade | The client refuses KDF parameters below 64 MiB / 3 iterations, so a compromised server cannot weaken them. |
+| Password change | Generates a **new vault key** and re-encrypts all entries atomically; signs out other sessions; clears passkey-unlock wraps. |
+| Auto-lock | Vault key dropped after N minutes of inactivity (default 5); clipboard cleared after 30 s. |
+
+**Optional passkey unlock (WebAuthn PRF)** — like Bitwarden's "log in with
+passkey": the authenticator's PRF output (never sent to the server) wraps the
+vault key, so that passkey alone unlocks the vault. Off by default; enable per
+passkey in Settings. Requires an authenticator/browser with PRF support
+(recent Chrome/Edge, Safari 18+, iOS 18+, Android with Google Password
+Manager, YubiKey 5 via hmac-secret).
+
+**Verify what you run:** the build is deterministic. Every instance serves
+`/build-manifest.json` with the SHA-256 of `index.html`, `app.js` and
+`styles.css`; CI publishes the same file for every commit. Compare them, or
+`curl -s https://otp.bbutech.ro/app.js | sha256sum`.
+
+**Not protected against:** malware/compromised browser on an unlocked device;
+a malicious server *operator* serving modified JavaScript (inherent to any web
+vault, Bitwarden web included); rollback of entries to older ciphertexts by
+whoever controls the database. **If you lose the master password, the data is
+unrecoverable.**
+
+## Deploy (Docker + Caddy + WireGuard)
+
+1. **WireGuard** — see `deploy/wireguard/wg0.conf.example`. Server `10.8.0.1/24`,
+   one `/32` per device. Load the firewall from `deploy/wireguard/nftables.conf.example`
+   (adapt the SSH rule first).
+2. **DNS** — make `vault.vpn.example.com` resolve to `10.8.0.1` (public DNS
+   A record with a private IP, or a resolver reachable over the VPN).
+3. **TLS** — passkeys need a trusted certificate:
+   - *Recommended:* real domain + DNS-01 (Caddy built with your DNS plugin, replace `tls internal`).
+   - *Or:* keep `tls internal` and install Caddy's root CA on every device.
+4. **Configure** — `cp .env.example .env` and edit. `RP_ID` must equal the
+   domain; changing it later invalidates all passkeys.
+5. **Run**
+   ```bash
+   docker compose -f deploy/docker-compose.yml up -d --build
+   docker compose -f deploy/docker-compose.yml logs app | grep -A2 "first-time setup"
+   ```
+6. Open the printed `https://…/#setup=…` link from a VPN-connected device
+   (valid 30 min), create the passkey, then choose the master password.
+7. Add a **second passkey** (e.g. hardware key) in Settings, and export an
+   encrypted backup.
+
+### Recovery / new device without an existing passkey
+```bash
+docker compose -f deploy/docker-compose.yml exec app node scripts/enroll-token.js
+```
+Prints a single-use, 15-minute enrollment link. The master password is still
+required to decrypt the vault.
+
+### Backups
+- *In-app:* Settings → "Export criptat" (JSON, opens only with the master
+  password that was active at export time). Import accepts this file or a text
+  file with `otpauth://` / `otpauth-migration://` URIs.
+- *Server:* back up the `vaultotp-data` volume (SQLite, ciphertext only).
+  Use `sqlite3 vaultotp.db ".backup out.db"` for a consistent copy.
+
+## Public free tier (e.g. otp.bbutech.ro)
+
+```bash
+cp .env.hosted.example .env.hosted   # edit domain, links, limits
+docker compose -f deploy/hosted/docker-compose.yml up -d --build
+```
+Caddy gets a Let's Encrypt certificate automatically and serves
+`/.well-known/security.txt`. Firewall: open only 80/443 (and SSH from trusted
+addresses). Per-account limit overrides: `UPDATE users SET entry_limit = 50 WHERE id = …`.
+A draft privacy notice (Romanian) is in `docs/privacy-policy.ro.md`.
+
+## Importing accounts
+- Scan a QR with the camera, upload a QR screenshot, paste `otpauth://` URIs,
+  or type the secret.
+- **Google Authenticator:** "Transfer accounts → Export" produces an
+  `otpauth-migration://` QR — scan it directly; all accounts are imported.
+- Supported: TOTP, SHA1/SHA256/SHA512, 6–8 digits, 10–300 s period.
+  HOTP (counter-based) and Steam Guard are not supported.
+
+## Development
+```bash
+npm ci
+npm run build
+ORIGIN=http://localhost:3000 RP_ID=localhost ALLOWED_CIDRS=127.0.0.1/32,::1/128 npm start
+npm test                                         # unit + API tests
+CHROME_PATH=/usr/bin/google-chrome npm run test:e2e   # real Chrome + virtual passkey: private + public free tier
+npm run screenshots                              # every screen at 320 / 375 / 820 / 1366 px
+```
+
+## Layout
+```
+server/   Fastify API: network gate, WebAuthn, sessions, opaque vault storage (SQLite)
+client/   Vanilla JS SPA: Argon2id (hash-wasm), WebCrypto, TOTP, QR (jsQR), bundled by esbuild
+scripts/  build + enrollment-token CLI
+deploy/   docker-compose + Caddyfile (private/VPN and hosted/public), WireGuard + nftables examples
+test/     node:test unit/API tests     e2e/  Playwright end-to-end + screenshots
+docs/     privacy notice draft (RO)
+```
+
+## Security & license
+
+Report vulnerabilities privately: see [SECURITY.md](SECURITY.md).
+MIT licensed ([LICENSE](LICENSE)); bundled third-party code: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -1,0 +1,220 @@
+// End-to-end test in real Chrome with a CDP virtual authenticator (passkey with UV + PRF).
+// Usage: npm run build && CHROME_PATH=/usr/bin/google-chrome npm run test:e2e
+import { chromium } from 'playwright-core';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { base32Decode } from '../client/src/totp.js';
+
+const PORT = 39000 + Math.floor(Math.random() * 1000);
+const ORIGIN = `http://localhost:${PORT}`;
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vaultotp-e2e-'));
+const DB = path.join(tmp, 'e2e.db');
+const PW1 = 'correct horse battery staple 42';
+const PW2 = 'another long master passphrase!';
+const SECRET = 'JBSWY3DPEHPK3PXP';
+
+const step = (s) => console.log(`• ${s}`);
+
+async function expectedCode(secretB32, t = Date.now()) {
+  const key = await crypto.subtle.importKey('raw', base32Decode(secretB32), { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
+  const ctr = Math.floor(t / 30000);
+  const msg = new Uint8Array(8);
+  new DataView(msg.buffer).setUint32(4, ctr);
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, msg));
+  const o = mac[19] & 15;
+  return String((((mac[o] & 127) << 24) | (mac[o + 1] << 16) | (mac[o + 2] << 8) | mac[o + 3]) % 1e6).padStart(6, '0');
+}
+
+const server = spawn(process.execPath, ['server/index.js'], {
+  env: { ...process.env, ORIGIN, RP_ID: 'localhost', HOST: '127.0.0.1', PORT: String(PORT), DB_PATH: DB, ALLOWED_CIDRS: '127.0.0.1/32,::1/128', LOG_LEVEL: 'warn' },
+  stdio: ['ignore', 'pipe', 'inherit'],
+});
+let stdout = '';
+const setupUrl = await new Promise((resolve, reject) => {
+  const t = setTimeout(() => reject(new Error('server did not print setup URL')), 10000);
+  server.stdout.on('data', (d) => {
+    stdout += d;
+    const m = /(http:\/\/localhost:\d+\/#setup=[A-Za-z0-9_-]+)/.exec(stdout);
+    if (m && /Server listening|listening/i.test(stdout + ' listening')) { clearTimeout(t); resolve(m[1]); }
+  });
+});
+await new Promise((r) => setTimeout(r, 500));
+
+const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+const context = await browser.newContext();
+await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: ORIGIN });
+const page = await context.newPage();
+const consoleErrors = [];
+page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+page.on('pageerror', (e) => consoleErrors.push(e.message));
+
+const cdp = await context.newCDPSession(page);
+await cdp.send('WebAuthn.enable');
+let { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
+  options: { protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true },
+});
+
+const toastText = async () => (await page.locator('#toast').textContent()) || '';
+const waitToast = (re) => page.waitForFunction((src) => new RegExp(src).test(document.getElementById('toast')?.textContent || ''), re.source, { timeout: 15000 });
+
+try {
+  step('setup: register passkey with one-time token');
+  await page.goto(setupUrl);
+  assert.equal(new URL(page.url()).hash, '', 'token removed from URL');
+  await page.getByRole('button', { name: 'Creează passkey' }).click();
+  step('recovery code is shown once and must be acknowledged');
+  const recovery = await page.locator('output.recovery').textContent({ timeout: 15000 });
+  assert.match(recovery, /^([0-9A-Z]{4}-){7}[0-9A-Z]{4}$/);
+  assert.ok(await page.getByRole('button', { name: 'Continuă' }).isDisabled());
+  await page.getByText('Am salvat codul').click();
+  await page.getByRole('button', { name: 'Continuă' }).click();
+  await page.getByText('Pasul 2 din 2').waitFor();
+
+  step('token is single-use');
+  const reuse = await page.evaluate(async (u) => (await fetch('/api/webauthn/register/options', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: new URL(u).hash.slice(7) }) })).status, setupUrl);
+  assert.equal(reuse, 403);
+
+  step('create vault with master password');
+  const pws = page.locator('input[type=password]');
+  await pws.nth(0).fill(PW1);
+  await pws.nth(1).fill(PW1);
+  await page.getByRole('button', { name: 'Creează seiful' }).click();
+  await page.getByText('Niciun cont încă').waitFor({ timeout: 20000 });
+
+  step('add TOTP entry manually; code matches RFC 6238');
+  await page.getByRole('button', { name: 'Adaugă', exact: true }).click();
+  await page.getByPlaceholder('ex. GitHub').fill('GitHub');
+  await page.getByPlaceholder('ex. nume@exemplu.ro').fill('me@example.com');
+  await page.getByPlaceholder('Secret Base32').fill(SECRET.toLowerCase());
+  await page.getByRole('button', { name: 'Salvează' }).click();
+  await page.locator('.entry .code').first().waitFor();
+  await page.waitForFunction(() => /\d/.test(document.querySelector('.entry .code')?.dataset.raw || ''));
+  const shown = await page.locator('.entry .code').first().getAttribute('data-raw');
+  const exp = [await expectedCode(SECRET, Date.now() - 1500), await expectedCode(SECRET), await expectedCode(SECRET, Date.now() + 1500)];
+  assert.ok(exp.includes(shown), `code ${shown} not in ${exp}`);
+
+  step('copy to clipboard');
+  await page.locator('.entry .code').first().click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), shown);
+
+  step('import via otpauth URI (8 digits, SHA256)');
+  await page.getByRole('button', { name: 'Adaugă', exact: true }).click();
+  await page.getByText('Lipește URI').click();
+  await page.locator('dialog textarea').first().fill('otpauth://totp/ACME:bob?secret=HXDMVJECJJWSRB3HWIZR4IFUGFTMXBOZ&algorithm=SHA256&digits=8&issuer=ACME');
+  await page.getByRole('button', { name: 'Importă' }).click();
+  await waitToast(/Adăugate: 1/);
+  await page.waitForFunction(() => document.querySelectorAll('.entry').length === 2);
+  assert.match(await page.locator('.entry', { hasText: 'ACME' }).locator('.code').getAttribute('data-raw'), /^\d{8}$/);
+
+  step('duplicate is rejected');
+  await page.getByRole('button', { name: 'Adaugă', exact: true }).click();
+  await page.getByPlaceholder('ex. GitHub').fill('GitHub');
+  await page.getByPlaceholder('ex. nume@exemplu.ro').fill('me@example.com');
+  await page.getByPlaceholder('Secret Base32').fill(SECRET);
+  await page.getByRole('button', { name: 'Salvează' }).click();
+  await waitToast(/există deja/);
+  await page.keyboard.press('Escape');
+
+  step('server stores only ciphertext');
+  const raw = await page.evaluate(async () => (await fetch('/api/vault')).text());
+  for (const s of [SECRET, 'GitHub', 'ACME', 'me@example.com', 'HXDMVJECJJWSRB3HWIZR4IFUGFTMXBOZ']) assert.ok(!raw.includes(s), `plaintext ${s} visible in API`);
+
+  step('lock; wrong password rejected; correct password unlocks');
+  await page.getByRole('button', { name: 'Blochează' }).click();
+  await page.getByRole('button', { name: 'Deblochează' }).waitFor();
+  await page.locator('input[type=password]').fill('wrong password 12345');
+  await page.getByRole('button', { name: 'Deblochează' }).click();
+  await waitToast(/Parolă master greșită/);
+  await page.locator('input[type=password]').fill(PW1);
+  await page.getByRole('button', { name: 'Deblochează' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.entry').length === 2, null, { timeout: 20000 });
+
+  step('enable passkey (PRF) unlock');
+  await page.getByRole('button', { name: 'Setări' }).click();
+  await page.getByRole('button', { name: 'Activează deblocare cu passkey' }).click();
+  await page.locator('dialog input[type=password]').fill(PW1);
+  await page.getByRole('button', { name: 'Continuă' }).click();
+  await page.getByText('deblocare cu passkey', { exact: true }).waitFor({ timeout: 20000 });
+
+  step('logout; passkey login unlocks vault via PRF without password');
+  await page.getByRole('button', { name: 'Deconectare' }).click();
+  await page.getByRole('button', { name: 'Autentificare cu passkey' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.entry').length === 2, null, { timeout: 20000 });
+
+  step('add a second passkey from a second authenticator and verify list');
+  // Same authenticator would be refused via excludeCredentials (tested implicitly), so swap devices.
+  // The fresh login above counts as recent user verification, so no re-auth prompt is needed.
+  await cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId });
+  ({ authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: { protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'usb', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true },
+  }));
+  await page.getByRole('button', { name: 'Setări' }).click();
+  await page.getByRole('button', { name: '+ Adaugă passkey' }).click();
+  await page.locator('dialog input[type=text]').fill('Backup key');
+  await page.getByRole('button', { name: 'Continuă' }).click();
+  await page.getByText('Backup key').waitFor({ timeout: 20000 });
+
+  step('change master password (rotates vault key, clears PRF)');
+  const fields = page.locator('section', { hasText: 'Parola master' }).locator('input[type=password]');
+  await fields.nth(0).fill(PW1);
+  await fields.nth(1).fill(PW2);
+  await fields.nth(2).fill(PW2);
+  await page.getByRole('button', { name: 'Schimbă parola și rotește cheia' }).click();
+  await page.locator('dialog').getByRole('button', { name: 'Continuă' }).click();
+  await waitToast(/Parola master a fost schimbată/);
+  assert.equal(await page.getByText('deblocare cu passkey', { exact: true }).count(), 0, 'PRF cleared after rotation');
+
+  step('export encrypted backup');
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Export criptat' }).click()]);
+  const backup = JSON.parse(fs.readFileSync(await download.path(), 'utf8'));
+  assert.equal(backup.format, 'vaultotp-backup');
+  assert.equal(backup.entries.length, 2);
+  assert.ok(!JSON.stringify(backup).includes(SECRET));
+
+  step('old password no longer works; new one does');
+  await page.getByRole('button', { name: 'Înapoi' }).click();
+  await page.getByRole('button', { name: 'Blochează' }).click();
+  await page.locator('input[type=password]').fill(PW1);
+  await page.getByRole('button', { name: 'Deblochează' }).click();
+  await waitToast(/Parolă master greșită/);
+  await page.locator('input[type=password]').fill(PW2);
+  await page.getByRole('button', { name: 'Deblochează' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.entry').length === 2, null, { timeout: 20000 });
+  const shown2 = await page.locator('.entry', { hasText: 'GitHub' }).locator('.code').getAttribute('data-raw');
+  assert.ok([await expectedCode(SECRET, Date.now() - 1500), await expectedCode(SECRET)].includes(shown2));
+
+  step('edit and delete entry');
+  await page.locator('.entry', { hasText: 'ACME' }).getByRole('button', { name: 'Editează' }).click();
+  await page.getByPlaceholder('ex. GitHub').fill('ACME Corp');
+  await page.getByRole('button', { name: 'Salvează' }).click();
+  await page.locator('.entry', { hasText: 'ACME Corp' }).waitFor();
+  await page.locator('.entry', { hasText: 'ACME Corp' }).getByRole('button', { name: 'Editează' }).click();
+  await page.locator('dialog').getByRole('button', { name: 'Șterge' }).click();
+  await page.locator('dialog').last().getByRole('button', { name: 'Șterge' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.entry').length === 1);
+
+  step('DB file has no plaintext');
+  const dbBytes = Buffer.concat([DB, `${DB}-wal`].filter((f) => fs.existsSync(f)).map((f) => fs.readFileSync(f)));
+  for (const s of [SECRET, 'GitHub', 'me@example.com', PW1, PW2]) assert.ok(!dbBytes.includes(s), `plaintext ${s} in DB`);
+
+  step('no console errors / CSP violations');
+  const relevant = consoleErrors.filter((e) => !/Failed to load resource: the server responded with a status of (401|403|409)/.test(e));
+  assert.deepEqual(relevant, []);
+
+  await page.screenshot({ path: path.join(process.env.E2E_SHOTS || tmp, 'vault.png'), fullPage: true });
+  console.log('\nE2E PASS');
+} catch (e) {
+  console.error('\nE2E FAIL:', e.message);
+  console.error('toast:', await toastText().catch(() => ''));
+  console.error('console errors:', consoleErrors);
+  await page.screenshot({ path: path.join(tmp, 'fail.png'), fullPage: true }).catch(() => {});
+  console.error('screenshot:', path.join(tmp, 'fail.png'));
+  process.exitCode = 1;
+} finally {
+  await cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId }).catch(() => {});
+  await browser.close();
+  server.kill('SIGTERM');
+}

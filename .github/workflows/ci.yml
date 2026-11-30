@@ -1,0 +1,31 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npm run build
+        env:
+          GIT_COMMIT: ${{ github.sha }}
+      - run: npm test
+      - name: End-to-end (Chrome + virtual passkey)
+        run: npm run test:e2e
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+      - name: Publish build hashes
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-manifest
+          path: client/dist/build-manifest.json

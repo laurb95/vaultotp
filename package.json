@@ -1,0 +1,35 @@
+{
+  "name": "vaultotp",
+  "version": "1.0.0",
+  "description": "Self-hosted, zero-knowledge TOTP authenticator (passkey + VPN only)",
+  "main": "server/index.js",
+  "scripts": {
+    "build": "node scripts/build-client.js",
+    "start": "node server/index.js",
+    "enroll-token": "node scripts/enroll-token.js",
+    "test": "node --test test/*.test.js",
+    "test:e2e": "node e2e/run.js && node e2e/hosted.js",
+    "screenshots": "node e2e/screens.js screenshots"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@fastify/cookie": "^11.1.5",
+    "@fastify/helmet": "^13.2.0",
+    "@fastify/rate-limit": "^11.3.0",
+    "@fastify/static": "^11.0.0",
+    "@simplewebauthn/server": "^14.1.0",
+    "better-sqlite3": "^13.2.0",
+    "fastify": "^5.12.8"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "hash-wasm": "^4.13.0",
+    "jsqr": "^1.4.0",
+    "playwright-core": "^1.65.1"
+  },
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  }
+}

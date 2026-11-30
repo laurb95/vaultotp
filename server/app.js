@@ -1,0 +1,640 @@
+import Fastify from 'fastify';
+import cookie from '@fastify/cookie';
+import helmet from '@fastify/helmet';
+import rateLimit from '@fastify/rate-limit';
+import fastifyStatic from '@fastify/static';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  generateRegistrationOptions,
+  verifyRegistrationResponse,
+  generateAuthenticationOptions,
+  verifyAuthenticationResponse,
+} from '@simplewebauthn/server';
+import { isAllowed } from './cidr.js';
+import { sha256, newRecoveryCode, normalizeRecoveryCode } from './db.js';
+import { isCipherBlob, isUuid, isKdf, cleanName, LIMITS } from './validate.js';
+
+const SESSION_COOKIE = '__Host-vaultotp';
+const here = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_STATIC = path.resolve(here, '../client/dist');
+
+class HttpError extends Error {
+  constructor(status, code) {
+    super(code);
+    this.status = status;
+    this.code = code;
+  }
+}
+const fail = (status, code) => { throw new HttpError(status, code); };
+const recoveryHash = (code) => sha256(`vaultotp-recovery:${normalizeRecoveryCode(code)}`);
+
+/**
+ * @param {ReturnType<import('./config.js').loadConfig>} config
+ * @param {ReturnType<import('./db.js').openDb>} repo
+ */
+export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logger = true } = {}) {
+  const app = Fastify({
+    logger: logger && {
+      level: config.logLevel,
+      redact: ['req.headers.cookie', 'req.headers.authorization', 'res.headers["set-cookie"]'],
+    },
+    trustProxy: config.trustProxy,
+    bodyLimit: 1024 * 1024, // key rotation uploads every entry at once
+  });
+
+  const idleMs = config.sessionIdleMinutes * 60_000;
+  const maxMs = config.sessionMaxHours * 3_600_000;
+
+  // ---------------------------------------------------------------- network gate
+  // For a private instance ALLOWED_CIDRS is the VPN subnet; for the public free
+  // tier it is explicitly 0.0.0.0/0,::/0. Either way the app enforces it itself.
+  app.addHook('onRequest', async (req, reply) => {
+    if (!isAllowed(config.allowList, req.ip)) {
+      req.log.warn({ ip: req.ip }, 'blocked request from non-allowlisted address');
+      return reply.code(403).type('text/plain').send('Forbidden');
+    }
+  });
+
+  // ---------------------------------------------------------------- CSRF gate
+  app.addHook('onRequest', async (req, reply) => {
+    if (!req.url.startsWith('/api/')) return;
+    const site = req.headers['sec-fetch-site'];
+    if (site && site !== 'same-origin' && site !== 'none') {
+      return reply.code(403).send({ error: 'cross_site' });
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      if (req.headers.origin !== config.origin) return reply.code(403).send({ error: 'bad_origin' });
+      if (!String(req.headers['content-type'] || '').startsWith('application/json') && req.method !== 'DELETE') {
+        return reply.code(415).send({ error: 'json_required' });
+      }
+    }
+  });
+
+  await app.register(cookie);
+  await app.register(rateLimit, { global: true, max: 300, timeWindow: '1 minute' });
+  await app.register(helmet, {
+    contentSecurityPolicy: {
+      useDefaults: false,
+      directives: {
+        defaultSrc: ["'none'"],
+        // hash-wasm (Argon2id) compiles WebAssembly; nothing else is dynamic.
+        scriptSrc: ["'self'", "'wasm-unsafe-eval'"],
+        styleSrc: ["'self'"],
+        imgSrc: ["'self'", 'data:', 'blob:'],
+        connectSrc: ["'self'"],
+        manifestSrc: ["'self'"],
+        mediaSrc: ["'self'", 'blob:'],
+        baseUri: ["'none'"],
+        formAction: ["'none'"],
+        frameAncestors: ["'none'"],
+        objectSrc: ["'none'"],
+      },
+    },
+    crossOriginEmbedderPolicy: { policy: 'require-corp' },
+    crossOriginOpenerPolicy: { policy: 'same-origin' },
+    crossOriginResourcePolicy: { policy: 'same-origin' },
+    referrerPolicy: { policy: 'no-referrer' },
+    strictTransportSecurity: { maxAge: 31536000, includeSubDomains: false },
+  });
+  app.addHook('onSend', async (req, reply, payload) => {
+    reply.header('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(), payment=(), usb=(), clipboard-write=(self)');
+    reply.header('Cache-Control', req.url.startsWith('/api/') ? 'no-store' : 'no-cache');
+    return payload;
+  });
+
+  app.setErrorHandler((err, req, reply) => {
+    if (err instanceof HttpError) return reply.code(err.status).send({ error: err.code });
+    if (err.statusCode === 429) return reply.code(429).send({ error: 'rate_limited' });
+    if (err.statusCode && err.statusCode < 500) return reply.code(err.statusCode).send({ error: 'bad_request' });
+    req.log.error(err);
+    return reply.code(500).send({ error: 'internal' });
+  });
+
+  // ---------------------------------------------------------------- sessions
+  function readSession(req) {
+    const token = req.cookies[SESSION_COOKIE];
+    if (!token || token.length > 128) return null;
+    const hash = sha256(token);
+    const s = repo.sessions.get(hash);
+    if (!s) return null;
+    const t = Date.now();
+    if (t - s.last_seen_at > idleMs || t - s.created_at > maxMs) {
+      repo.sessions.remove(hash);
+      return null;
+    }
+    repo.sessions.touch(hash);
+    return { ...s, hash };
+  }
+
+  function requireSession(req) {
+    const s = readSession(req);
+    if (!s) fail(401, 'unauthenticated');
+    return s;
+  }
+
+  const isRecent = (s) => Date.now() - s.auth_at <= config.reauthWindowSeconds * 1000;
+  function requireRecentAuth(req) {
+    const s = requireSession(req);
+    if (!isRecent(s)) fail(403, 'reauth_required');
+    return s;
+  }
+
+  function startSession(req, reply, userId, credentialId) {
+    const old = req.cookies[SESSION_COOKIE];
+    if (old) repo.sessions.remove(sha256(old)); // no session fixation
+    const token = crypto.randomBytes(32).toString('base64url');
+    repo.sessions.create(sha256(token), userId, credentialId);
+    reply.setCookie(SESSION_COOKIE, token, {
+      path: '/',
+      httpOnly: true,
+      secure: true,
+      sameSite: 'strict',
+      maxAge: Math.floor(maxMs / 1000),
+    });
+  }
+
+  const ev = (req, userId, type, detail) => repo.events.add(userId, type, req.ip, detail ?? null);
+  const entryLimit = (user) => user?.entry_limit ?? config.entryLimit;
+
+  // Periodic cleanup.
+  const purge = () => {
+    repo.sessions.purge(idleMs, maxMs);
+    repo.challenges.purge();
+    repo.enrollTokens.purge();
+    repo.events.purge(config.eventRetentionDays * 86_400_000);
+  };
+  purge();
+  const timer = setInterval(purge, 60_000);
+  timer.unref();
+  app.addHook('onClose', async () => clearInterval(timer));
+
+  const authLimit = { rateLimit: { max: 20, timeWindow: '1 minute' } };
+  const recoveryLimit = { rateLimit: { max: 5, timeWindow: '15 minutes' } };
+  const signupLimit = { rateLimit: { max: config.signupsPerIpPerHour, timeWindow: '1 hour' } };
+
+  function expectWebAuthnResponse(r) {
+    if (!r || typeof r !== 'object' || typeof r.id !== 'string' || r.id.length > 1024 || typeof r.response !== 'object') {
+      fail(400, 'bad_webauthn_response');
+    }
+    // PRF outputs are secrets and must never reach the server.
+    r.clientExtensionResults = {};
+    return r;
+  }
+
+  const accountLabel = (handle) => `VaultOTP-${handle.slice(0, 6)}`;
+
+  async function registrationOptions(handle, existingCreds) {
+    return generateRegistrationOptions({
+      rpName: config.rpName,
+      rpID: config.rpID,
+      userName: config.registration === 'token' ? config.userName : accountLabel(handle),
+      userDisplayName: config.registration === 'token' ? config.userName : accountLabel(handle),
+      userID: Buffer.from(handle, 'base64url'),
+      attestationType: 'none',
+      excludeCredentials: existingCreds.map((c) => ({ id: c.id })),
+      authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+      supportedAlgorithmIDs: [-7, -8, -257],
+      timeout: 120_000,
+    });
+  }
+
+  async function verifyRegistration(req, ch, response) {
+    let v;
+    try {
+      v = await verifyRegistrationResponse({
+        response: expectWebAuthnResponse(response),
+        expectedChallenge: ch.challenge,
+        expectedOrigin: config.origin,
+        expectedRPID: config.rpID,
+        requireUserVerification: true,
+      });
+    } catch (e) {
+      req.log.warn({ err: e.message }, 'registration verification failed');
+      fail(400, 'verification_failed');
+    }
+    if (!v.verified) fail(400, 'verification_failed');
+    if (repo.credentials.get(v.registrationInfo.credential.id)) fail(409, 'credential_exists');
+    return v.registrationInfo;
+  }
+
+  function storeCredential(userId, info, name) {
+    const { credential, credentialDeviceType, credentialBackedUp } = info;
+    repo.credentials.insert({
+      id: credential.id,
+      user_id: userId,
+      public_key: Buffer.from(credential.publicKey),
+      counter: credential.counter,
+      transports: JSON.stringify(credential.transports || []),
+      name,
+      device_type: credentialDeviceType,
+      backed_up: credentialBackedUp ? 1 : 0,
+    });
+    return credential.id;
+  }
+
+  /** Creates a user + first passkey atomically. Returns { userId, recoveryCode }. */
+  function createAccount(handle, info, name) {
+    const recoveryCode = newRecoveryCode();
+    const userId = repo.transaction(() => {
+      if (config.maxUsers && repo.users.count() >= config.maxUsers) fail(503, 'signups_full');
+      const id = repo.users.create(handle, recoveryHash(recoveryCode));
+      storeCredential(id, info, name);
+      return id;
+    })();
+    return { userId, recoveryCode };
+  }
+
+  // ================================================================ public API
+  app.get('/api/status', async (req) => {
+    const s = readSession(req);
+    const user = s ? repo.users.get(s.user_id) : null;
+    return {
+      registration: config.registration,
+      setupRequired: config.registration === 'token' && repo.users.count() === 0,
+      authenticated: !!s,
+      vaultInitialized: !!user?.vault,
+      entryLimit: entryLimit(user),
+      links: { source: config.sourceUrl, privacy: config.privacyUrl, terms: config.termsUrl },
+    };
+  });
+
+  // ---------------------------------------------------------------- open sign-up (public free tier)
+  app.post('/api/signup/options', { config: authLimit }, async () => {
+    if (config.registration !== 'open') fail(403, 'registration_closed');
+    if (config.maxUsers && repo.users.count() >= config.maxUsers) fail(503, 'signups_full');
+    const handle = repo.newHandle();
+    const options = await registrationOptions(handle, []);
+    const challengeId = repo.challenges.create({ challenge: options.challenge, purpose: 'signup', pendingHandle: handle });
+    return { challengeId, options };
+  });
+
+  app.post('/api/signup/verify', { config: signupLimit }, async (req, reply) => {
+    if (config.registration !== 'open') fail(403, 'registration_closed');
+    const { challengeId, response, name } = req.body || {};
+    const ch = repo.challenges.consume(challengeId, 'signup');
+    if (!ch?.pending_handle) fail(400, 'invalid_challenge');
+    const info = await verifyRegistration(req, ch, response);
+    const label = cleanName(name) || 'Passkey';
+    const { userId, recoveryCode } = createAccount(ch.pending_handle, info, label);
+    ev(req, userId, 'account_created', label);
+    startSession(req, reply, userId, info.credential.id);
+    return { ok: true, recoveryCode };
+  });
+
+  // ---------------------------------------------------------------- passkey registration
+  // (a) one-time enrollment token issued from the server console: first account
+  //     on a private instance, or adding a passkey to a given account;
+  // (b) a recently re-authenticated session adding another passkey.
+  app.post('/api/webauthn/register/options', { config: authLimit }, async (req) => {
+    const { token } = req.body || {};
+    const s = readSession(req);
+    let tokenHash = null;
+    let userId = null;
+    let pendingHandle = null;
+    if (typeof token === 'string' && token.length > 0 && token.length <= 128) {
+      tokenHash = sha256(token);
+      const row = repo.enrollTokens.find(tokenHash);
+      if (!row) fail(403, 'invalid_token');
+      userId = row.user_id;
+      if (!userId) pendingHandle = repo.newHandle();
+    } else {
+      if (!s) fail(401, 'unauthenticated');
+      if (!isRecent(s)) fail(403, 'reauth_required');
+      userId = s.user_id;
+    }
+    let handle = pendingHandle;
+    let existing = [];
+    if (userId) {
+      const user = repo.users.get(userId);
+      if (!user) fail(403, 'invalid_token');
+      handle = user.handle;
+      existing = repo.credentials.list(userId);
+      if (existing.length >= config.maxPasskeysPerUser) fail(409, 'passkey_limit');
+    }
+    const options = await registrationOptions(handle, existing);
+    const challengeId = repo.challenges.create({
+      challenge: options.challenge, purpose: 'register', session: tokenHash ? null : s.hash, userId, pendingHandle, tokenHash,
+    });
+    return { challengeId, options };
+  });
+
+  app.post('/api/webauthn/register/verify', { config: authLimit }, async (req, reply) => {
+    const { challengeId, response, name } = req.body || {};
+    const ch = repo.challenges.consume(challengeId, 'register');
+    if (!ch) fail(400, 'invalid_challenge');
+    const s = readSession(req);
+    if (ch.token_hash) {
+      if (!repo.enrollTokens.consume(ch.token_hash)) fail(403, 'invalid_token');
+    } else if (!s || s.hash !== ch.session || s.user_id !== ch.user_id) {
+      fail(401, 'unauthenticated');
+    }
+    const info = await verifyRegistration(req, ch, response);
+    const label = cleanName(name) || 'Passkey';
+
+    if (ch.pending_handle) {
+      const { userId, recoveryCode } = createAccount(ch.pending_handle, info, label);
+      ev(req, userId, 'account_created_with_token', label);
+      startSession(req, reply, userId, info.credential.id);
+      return { ok: true, recoveryCode };
+    }
+    repo.transaction(() => {
+      if (repo.credentials.count(ch.user_id) >= config.maxPasskeysPerUser) fail(409, 'passkey_limit');
+      storeCredential(ch.user_id, info, label);
+    })();
+    ev(req, ch.user_id, ch.token_hash ? 'passkey_enrolled_with_token' : 'passkey_added', label);
+    if (!s || s.user_id !== ch.user_id) startSession(req, reply, ch.user_id, info.credential.id);
+    return { ok: true };
+  });
+
+  // ---------------------------------------------------------------- account recovery
+  // Lost every passkey: the recovery code (shown once at sign-up) lets you register
+  // a new passkey. The vault still needs the master password. The code is rotated.
+  app.post('/api/recovery/options', { config: recoveryLimit }, async (req) => {
+    const { code } = req.body || {};
+    if (typeof code !== 'string' || code.length > 80) fail(400, 'bad_request');
+    const hash = recoveryHash(code);
+    const user = repo.users.byRecoveryHash(hash);
+    if (!user) fail(403, 'invalid_recovery_code');
+    const existing = repo.credentials.list(user.id);
+    if (existing.length >= config.maxPasskeysPerUser) fail(409, 'passkey_limit');
+    const options = await registrationOptions(user.handle, existing);
+    const challengeId = repo.challenges.create({ challenge: options.challenge, purpose: 'recover', userId: user.id, tokenHash: hash });
+    return { challengeId, options };
+  });
+
+  app.post('/api/recovery/verify', { config: recoveryLimit }, async (req, reply) => {
+    const { challengeId, response, name } = req.body || {};
+    const ch = repo.challenges.consume(challengeId, 'recover');
+    if (!ch) fail(400, 'invalid_challenge');
+    const info = await verifyRegistration(req, ch, response);
+    const label = cleanName(name) || 'Passkey';
+    const recoveryCode = newRecoveryCode();
+    repo.transaction(() => {
+      const user = repo.users.get(ch.user_id);
+      if (!user || user.recovery_hash !== ch.token_hash) fail(403, 'invalid_recovery_code'); // used meanwhile
+      if (repo.credentials.count(user.id) >= config.maxPasskeysPerUser) fail(409, 'passkey_limit');
+      storeCredential(user.id, info, label);
+      repo.users.setRecovery(user.id, recoveryHash(recoveryCode));
+    })();
+    ev(req, ch.user_id, 'account_recovered', label);
+    startSession(req, reply, ch.user_id, info.credential.id);
+    return { ok: true, recoveryCode };
+  });
+
+  // ---------------------------------------------------------------- login
+  app.post('/api/webauthn/login/options', { config: authLimit }, async () => {
+    if (repo.users.count() === 0 && config.registration === 'token') fail(409, 'setup_required');
+    const options = await generateAuthenticationOptions({
+      rpID: config.rpID,
+      userVerification: 'required',
+      timeout: 120_000,
+    });
+    const challengeId = repo.challenges.create({ challenge: options.challenge, purpose: 'login' });
+    return { challengeId, options, prfSalt: repo.prfSalt() };
+  });
+
+  async function verifyAssertion(req, ch, response) {
+    const r = expectWebAuthnResponse(response);
+    const cred = repo.credentials.get(r.id);
+    if (!cred) fail(401, 'unknown_credential');
+    const user = repo.users.get(cred.user_id);
+    let v;
+    try {
+      v = await verifyAuthenticationResponse({
+        response: r,
+        expectedChallenge: ch.challenge,
+        expectedOrigin: config.origin,
+        expectedRPID: config.rpID,
+        requireUserVerification: true,
+        credential: {
+          id: cred.id,
+          publicKey: new Uint8Array(cred.public_key),
+          counter: cred.counter,
+          transports: JSON.parse(cred.transports || '[]'),
+        },
+      });
+    } catch (e) {
+      req.log.warn({ err: e.message }, 'assertion verification failed');
+      ev(req, cred.user_id, 'assertion_failed', cred.name);
+      fail(401, 'verification_failed');
+    }
+    if (!v.verified) fail(401, 'verification_failed');
+    const uh = r.response?.userHandle;
+    if (uh && uh !== user.handle) fail(401, 'verification_failed');
+    repo.credentials.touch(cred.id, v.authenticationInfo.newCounter);
+    return { cred, user };
+  }
+
+  app.post('/api/webauthn/login/verify', { config: authLimit }, async (req, reply) => {
+    const { challengeId, response } = req.body || {};
+    const ch = repo.challenges.consume(challengeId, 'login');
+    if (!ch) fail(400, 'invalid_challenge');
+    const { cred, user } = await verifyAssertion(req, ch, response);
+    startSession(req, reply, user.id, cred.id);
+    ev(req, user.id, 'login', cred.name);
+    return { ok: true, prfWrappedKey: cred.prf_wrapped_key, vaultInitialized: !!user.vault };
+  });
+
+  // ---------------------------------------------------------------- re-auth (+ optional PRF enable)
+  app.post('/api/webauthn/assert/options', { config: authLimit }, async (req) => {
+    const s = requireSession(req);
+    const cred = repo.credentials.get(s.credential_id);
+    const options = await generateAuthenticationOptions({
+      rpID: config.rpID,
+      userVerification: 'required',
+      timeout: 120_000,
+      allowCredentials: [{ id: cred.id, transports: JSON.parse(cred.transports || '[]') }],
+    });
+    const challengeId = repo.challenges.create({ challenge: options.challenge, purpose: 'assert', session: s.hash });
+    return { challengeId, options, prfSalt: repo.prfSalt() };
+  });
+
+  app.post('/api/webauthn/assert/verify', { config: authLimit }, async (req) => {
+    const s = requireSession(req);
+    const { challengeId, response, prfWrappedKey } = req.body || {};
+    const ch = repo.challenges.consume(challengeId, 'assert');
+    if (!ch || ch.session !== s.hash) fail(400, 'invalid_challenge');
+    const { cred } = await verifyAssertion(req, ch, response);
+    if (cred.id !== s.credential_id) fail(401, 'verification_failed');
+    repo.sessions.reauth(s.hash);
+    if (prfWrappedKey !== undefined) {
+      if (!repo.users.vault(s.user_id)) fail(409, 'vault_not_initialized');
+      if (!isCipherBlob(prfWrappedKey, 512)) fail(400, 'bad_wrapped_key');
+      repo.credentials.setPrf(s.user_id, cred.id, prfWrappedKey);
+      ev(req, s.user_id, 'prf_unlock_enabled', cred.name);
+    }
+    return { ok: true };
+  });
+
+  app.post('/api/logout', async (req, reply) => {
+    const token = req.cookies[SESSION_COOKIE];
+    if (token) repo.sessions.remove(sha256(token));
+    reply.clearCookie(SESSION_COOKIE, { path: '/', secure: true, httpOnly: true, sameSite: 'strict' });
+    return { ok: true };
+  });
+
+  // ================================================================ account
+  app.post('/api/account/recovery-code', async (req) => {
+    const s = requireRecentAuth(req);
+    const recoveryCode = newRecoveryCode();
+    repo.users.setRecovery(s.user_id, recoveryHash(recoveryCode));
+    ev(req, s.user_id, 'recovery_code_regenerated');
+    return { recoveryCode };
+  });
+
+  app.delete('/api/account', async (req, reply) => {
+    const s = requireRecentAuth(req);
+    repo.users.remove(s.user_id); // cascades: passkeys, sessions, entries, events
+    req.log.info('account deleted');
+    reply.clearCookie(SESSION_COOKIE, { path: '/', secure: true, httpOnly: true, sameSite: 'strict' });
+    return { ok: true };
+  });
+
+  // ================================================================ credentials
+  app.get('/api/credentials', async (req) => {
+    const s = requireSession(req);
+    return repo.credentials.list(s.user_id).map((c) => ({
+      id: c.id,
+      name: c.name,
+      deviceType: c.device_type,
+      backedUp: !!c.backed_up,
+      prf: !!c.prf,
+      createdAt: c.created_at,
+      lastUsedAt: c.last_used_at,
+      current: c.id === s.credential_id,
+    }));
+  });
+
+  app.delete('/api/credentials/:id', async (req) => {
+    const s = requireRecentAuth(req);
+    const { id } = req.params;
+    if (!repo.credentials.getOwned(s.user_id, id)) fail(404, 'not_found');
+    if (repo.credentials.count(s.user_id) <= 1) fail(409, 'last_credential');
+    repo.credentials.remove(s.user_id, id); // cascades to that credential's sessions
+    ev(req, s.user_id, 'passkey_removed');
+    return { ok: true };
+  });
+
+  app.delete('/api/credentials/:id/prf', async (req) => {
+    const s = requireSession(req);
+    const { id } = req.params;
+    if (!repo.credentials.getOwned(s.user_id, id)) fail(404, 'not_found');
+    repo.credentials.setPrf(s.user_id, id, null);
+    ev(req, s.user_id, 'prf_unlock_disabled');
+    return { ok: true };
+  });
+
+  app.get('/api/events', async (req) => {
+    const s = requireSession(req);
+    return repo.events.recent(s.user_id, 50);
+  });
+
+  // ================================================================ vault
+  app.get('/api/vault', async (req) => {
+    const s = requireSession(req);
+    const user = repo.users.get(s.user_id);
+    const v = user.vault ? JSON.parse(user.vault) : null;
+    if (!v) return { initialized: false, entryLimit: entryLimit(user) };
+    return {
+      initialized: true,
+      kdf: v.kdf,
+      wrappedKey: v.wrappedKey,
+      keyVersion: v.keyVersion,
+      entryLimit: entryLimit(user),
+      entries: repo.entries.list(s.user_id).map((e) => ({ id: e.id, blob: e.blob, revision: e.revision, updatedAt: e.updated_at })),
+    };
+  });
+
+  app.post('/api/vault/init', async (req) => {
+    const s = requireRecentAuth(req);
+    const { kdf, wrappedKey } = req.body || {};
+    if (!isKdf(kdf) || !isCipherBlob(wrappedKey, 512)) fail(400, 'bad_vault_params');
+    const ok = repo.transaction(() => {
+      if (repo.users.vault(s.user_id)) return false;
+      repo.users.setVault(s.user_id, { kdf, wrappedKey, keyVersion: 1 });
+      return true;
+    })();
+    if (!ok) fail(409, 'already_initialized');
+    ev(req, s.user_id, 'vault_initialized');
+    return { ok: true, keyVersion: 1 };
+  });
+
+  /**
+   * Change master password + rotate the vault key in one atomic step.
+   * The client re-encrypts every entry with a fresh vault key, so a leaked old
+   * wrapped key / old password is useless against the new ciphertexts.
+   */
+  app.put('/api/vault/key', async (req) => {
+    const s = requireRecentAuth(req);
+    const { kdf, wrappedKey, keyVersion, entries } = req.body || {};
+    if (!isKdf(kdf) || !isCipherBlob(wrappedKey, 512) || !Number.isInteger(keyVersion) || !Array.isArray(entries)) {
+      fail(400, 'bad_vault_params');
+    }
+    if (entries.length > LIMITS.maxEntries) fail(400, 'too_many_entries');
+    for (const e of entries) {
+      if (!e || !isUuid(e.id) || !isCipherBlob(e.blob)) fail(400, 'bad_entry');
+    }
+    const result = repo.transaction(() => {
+      const v = repo.users.vault(s.user_id);
+      if (!v) return 'not_initialized';
+      if (v.keyVersion !== keyVersion) return 'conflict';
+      const current = new Set(repo.entries.ids(s.user_id));
+      const incoming = new Set(entries.map((e) => e.id));
+      if (current.size !== incoming.size || [...current].some((id) => !incoming.has(id))) return 'conflict';
+      for (const e of entries) repo.entries.rewrite(s.user_id, e.id, e.blob);
+      repo.users.setVault(s.user_id, { kdf, wrappedKey, keyVersion: v.keyVersion + 1 });
+      repo.credentials.clearAllPrf(s.user_id); // old PRF wraps hold the old key
+      repo.sessions.removeOthers(s.user_id, s.hash); // sign out other devices
+      return 'ok';
+    })();
+    if (result === 'not_initialized') fail(409, 'vault_not_initialized');
+    if (result === 'conflict') fail(409, 'conflict');
+    ev(req, s.user_id, 'master_password_changed');
+    return { ok: true, keyVersion: keyVersion + 1 };
+  });
+
+  // ---------------------------------------------------------------- entries
+  app.post('/api/entries', async (req, reply) => {
+    const s = requireSession(req);
+    const { id, blob } = req.body || {};
+    if (!isUuid(id) || !isCipherBlob(blob)) fail(400, 'bad_entry');
+    const user = repo.users.get(s.user_id);
+    if (!user.vault) fail(409, 'vault_not_initialized');
+    repo.transaction(() => {
+      if (repo.entries.count(s.user_id) >= entryLimit(user)) fail(409, 'entry_limit');
+      if (repo.entries.get(s.user_id, id)) fail(409, 'exists');
+      repo.entries.insert(s.user_id, id, blob);
+    })();
+    ev(req, s.user_id, 'entry_added');
+    reply.code(201);
+    return { id, revision: 1 };
+  });
+
+  app.put('/api/entries/:id', async (req) => {
+    const s = requireSession(req);
+    const { id } = req.params;
+    const { blob, revision } = req.body || {};
+    if (!isUuid(id) || !isCipherBlob(blob) || !Number.isInteger(revision)) fail(400, 'bad_entry');
+    if (!repo.entries.get(s.user_id, id)) fail(404, 'not_found');
+    if (!repo.entries.update(s.user_id, id, blob, revision)) fail(409, 'conflict');
+    return { id, revision: revision + 1 };
+  });
+
+  app.delete('/api/entries/:id', async (req) => {
+    const s = requireSession(req);
+    const { id } = req.params;
+    if (!isUuid(id)) fail(400, 'bad_entry');
+    if (!repo.entries.remove(s.user_id, id)) fail(404, 'not_found');
+    ev(req, s.user_id, 'entry_deleted');
+    return { ok: true };
+  });
+
+  app.all('/api/*', async () => fail(404, 'not_found'));
+
+  // ================================================================ static client
+  await app.register(fastifyStatic, { root: staticDir, index: ['index.html'], wildcard: false });
+
+  return app;
+}

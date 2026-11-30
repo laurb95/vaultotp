@@ -1,0 +1,430 @@
+import { test, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { loadConfig } from '../server/config.js';
+import { openDb, sha256 } from '../server/db.js';
+import { buildApp } from '../server/app.js';
+import { isAllowed, parseCidrList } from '../server/cidr.js';
+
+const ORIGIN = 'https://vault.test';
+const env = { ORIGIN, RP_ID: 'vault.test', ALLOWED_CIDRS: '127.0.0.1/32,10.8.0.0/24' };
+
+let app;
+let repo;
+beforeEach(async () => {
+  repo = openDb(':memory:');
+  app = await buildApp(loadConfig(env), repo, { logger: false });
+});
+afterEach(async () => {
+  await app.close();
+});
+
+const blob = (n = 32) => `v1.${crypto.randomBytes(12).toString('base64url')}.${crypto.randomBytes(n).toString('base64url')}`;
+const kdf = () => ({ alg: 'argon2id', m: 65536, t: 3, p: 4, salt: crypto.randomBytes(16).toString('base64url') });
+
+/** Simulates a successful passkey login by inserting a user (optional) + credential + session. */
+function login({ authAgoMs = 0, userId } = {}) {
+  const uid = userId ?? repo.users.create(repo.newHandle(), null);
+  const credId = crypto.randomBytes(16).toString('base64url');
+  repo.credentials.insert({ id: credId, user_id: uid, public_key: Buffer.alloc(10), counter: 0, transports: '[]', name: 'test', device_type: 'singleDevice', backed_up: 0 });
+  const token = crypto.randomBytes(32).toString('base64url');
+  repo.sessions.create(sha256(token), uid, credId);
+  if (authAgoMs) repo.db.prepare('UPDATE sessions SET auth_at = ? WHERE token_hash = ?').run(Date.now() - authAgoMs, sha256(token));
+  return { cookie: `__Host-vaultotp=${token}`, credId, userId: uid };
+}
+
+async function withApp(extraEnv, fn) {
+  const r = openDb(':memory:');
+  const a = await buildApp(loadConfig({ ...env, ...extraEnv }), r, { logger: false });
+  try { return await fn(a, r); } finally { await a.close(); }
+}
+
+const req = (method, url, { cookie, body, origin = ORIGIN, ip, headers = {} } = {}) =>
+  app.inject({
+    method,
+    url,
+    remoteAddress: ip,
+    headers: {
+      ...(cookie ? { cookie } : {}),
+      ...(origin ? { origin } : {}),
+      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+      ...headers,
+    },
+    payload: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+
+// ------------------------------------------------------------------ config & network
+test('config fails closed', () => {
+  assert.throws(() => loadConfig({ ...env, ALLOWED_CIDRS: '' }), /ALLOWED_CIDRS/);
+  assert.throws(() => loadConfig({ ...env, ORIGIN: 'http://vault.test' }), /https/);
+  assert.throws(() => loadConfig({ ...env, RP_ID: 'other.test' }), /RP_ID/);
+  assert.throws(() => loadConfig({ ...env, ORIGIN: 'https://vault.test/' }), /bare origin/);
+  assert.throws(() => loadConfig({ ...env, ALLOWED_CIDRS: '10.0.0.0/33' }), /prefix/);
+  assert.doesNotThrow(() => loadConfig({ ...env, ORIGIN: 'http://localhost:3000', RP_ID: 'localhost' }));
+});
+
+test('CIDR allowlist incl. IPv4-mapped IPv6', () => {
+  const bl = parseCidrList('10.8.0.0/24, fd00:abcd::/64');
+  assert.ok(isAllowed(bl, '10.8.0.7'));
+  assert.ok(isAllowed(bl, '::ffff:10.8.0.7'));
+  assert.ok(isAllowed(bl, 'fd00:abcd::1'));
+  assert.ok(!isAllowed(bl, '10.8.1.1'));
+  assert.ok(!isAllowed(bl, '8.8.8.8'));
+  assert.ok(!isAllowed(bl, 'garbage'));
+  assert.ok(!isAllowed(bl, undefined));
+});
+
+test('requests from outside the VPN allowlist are rejected, including static files', async () => {
+  for (const url of ['/', '/app.js', '/api/status']) {
+    const r = await req('GET', url, { ip: '203.0.113.5' });
+    assert.equal(r.statusCode, 403, url);
+  }
+  assert.equal((await req('GET', '/api/status', { ip: '10.8.0.2' })).statusCode, 200);
+});
+
+test('X-Forwarded-For is ignored unless TRUST_PROXY is set', async () => {
+  const r = await req('GET', '/api/status', { ip: '203.0.113.5', headers: { 'x-forwarded-for': '10.8.0.2' } });
+  assert.equal(r.statusCode, 403);
+});
+
+test('trusted proxy: X-Forwarded-For from the proxy is honoured, spoofing from others is not', async () => {
+  const proxied = await buildApp(loadConfig({ ...env, ALLOWED_CIDRS: '10.8.0.0/24', TRUST_PROXY: '127.0.0.1' }), openDb(':memory:'), { logger: false });
+  try {
+    const ok = await proxied.inject({ url: '/api/status', remoteAddress: '127.0.0.1', headers: { 'x-forwarded-for': '10.8.0.2' } });
+    assert.equal(ok.statusCode, 200);
+    const outside = await proxied.inject({ url: '/api/status', remoteAddress: '127.0.0.1', headers: { 'x-forwarded-for': '203.0.113.9' } });
+    assert.equal(outside.statusCode, 403);
+    const direct = await proxied.inject({ url: '/api/status', remoteAddress: '203.0.113.9', headers: { 'x-forwarded-for': '10.8.0.2' } });
+    assert.equal(direct.statusCode, 403);
+  } finally {
+    await proxied.close();
+  }
+});
+
+// ------------------------------------------------------------------ headers & CSRF
+test('security headers on static and API responses', async () => {
+  const r = await req('GET', '/');
+  assert.equal(r.statusCode, 200);
+  const csp = r.headers['content-security-policy'];
+  assert.match(csp, /default-src 'none'/);
+  assert.match(csp, /script-src 'self' 'wasm-unsafe-eval'/);
+  assert.match(csp, /frame-ancestors 'none'/);
+  assert.doesNotMatch(csp, /unsafe-inline/);
+  assert.equal(r.headers['x-frame-options'], 'SAMEORIGIN');
+  assert.equal(r.headers['referrer-policy'], 'no-referrer');
+  assert.match(r.headers['strict-transport-security'], /max-age=31536000/);
+  const a = await req('GET', '/api/status');
+  assert.equal(a.headers['cache-control'], 'no-store');
+});
+
+test('state-changing API calls require same Origin and JSON', async () => {
+  const { cookie } = login();
+  assert.equal((await req('POST', '/api/logout', { cookie, origin: 'https://evil.test', body: {} })).statusCode, 403);
+  assert.equal((await req('POST', '/api/logout', { cookie, origin: null, body: {} })).statusCode, 403);
+  assert.equal((await req('GET', '/api/vault', { cookie, headers: { 'sec-fetch-site': 'cross-site' } })).statusCode, 403);
+  const form = await app.inject({ method: 'POST', url: '/api/logout', headers: { cookie, origin: ORIGIN, 'content-type': 'text/plain' }, payload: '{}' });
+  assert.equal(form.statusCode, 415);
+});
+
+// ------------------------------------------------------------------ auth gates
+test('status reports setup required; protected endpoints need a session', async () => {
+  const s = (await req('GET', '/api/status')).json();
+  assert.equal(s.setupRequired, true);
+  assert.equal(s.registration, 'token');
+  assert.equal(s.authenticated, false);
+  for (const [m, u, body] of [['GET', '/api/vault'], ['GET', '/api/credentials'], ['GET', '/api/events'], ['POST', '/api/entries', {}], ['POST', '/api/vault/init', {}]]) {
+    const r = await req(m, u, { body });
+    assert.equal(r.statusCode, 401, `${m} ${u}`);
+  }
+});
+
+test('registration without token or session is refused; invalid token refused', async () => {
+  assert.equal((await req('POST', '/api/webauthn/register/options', { body: {} })).statusCode, 401);
+  assert.equal((await req('POST', '/api/webauthn/register/options', { body: { token: 'nope' } })).statusCode, 403);
+});
+
+test('enrollment token issues registration options and is bound to the challenge', async () => {
+  const token = repo.enrollTokens.create(null);
+  const r = await req('POST', '/api/webauthn/register/options', { body: { token } });
+  assert.equal(r.statusCode, 200);
+  const { challengeId, options } = r.json();
+  assert.equal(options.rp.id, 'vault.test');
+  assert.equal(options.authenticatorSelection.userVerification, 'required');
+  assert.equal(options.authenticatorSelection.residentKey, 'required');
+  assert.equal(options.attestation, 'none');
+  // A bogus response consumes the challenge (single use) and fails verification.
+  const bad = await req('POST', '/api/webauthn/register/verify', { body: { challengeId, response: { id: 'x', response: {} } } });
+  assert.equal(bad.statusCode, 400);
+  const replay = await req('POST', '/api/webauthn/register/verify', { body: { challengeId, response: { id: 'x', response: {} } } });
+  assert.equal(replay.json().error, 'invalid_challenge');
+});
+
+test('expired token is refused', async () => {
+  const token = repo.enrollTokens.create(null, -1);
+  assert.equal((await req('POST', '/api/webauthn/register/options', { body: { token } })).statusCode, 403);
+});
+
+test('adding a passkey from a session requires recent user verification', async () => {
+  const stale = login({ authAgoMs: 10 * 60_000 });
+  const r = await req('POST', '/api/webauthn/register/options', { cookie: stale.cookie, body: {} });
+  assert.equal(r.statusCode, 403);
+  assert.equal(r.json().error, 'reauth_required');
+  const fresh = login({ userId: stale.userId });
+  const ok = await req('POST', '/api/webauthn/register/options', { cookie: fresh.cookie, body: {} });
+  assert.equal(ok.statusCode, 200);
+  assert.equal(ok.json().options.excludeCredentials.length, 2, 'only this user\'s passkeys are excluded');
+  login(); // another user's passkey must not leak into excludeCredentials
+  const again = await req('POST', '/api/webauthn/register/options', { cookie: fresh.cookie, body: {} });
+  assert.equal(again.json().options.excludeCredentials.length, 2);
+});
+
+test('login options include PRF salt and require UV; login with unknown credential fails', async () => {
+  login();
+  const r = await req('POST', '/api/webauthn/login/options', { body: {} });
+  const { challengeId, options, prfSalt } = r.json();
+  assert.equal(options.userVerification, 'required');
+  assert.ok(prfSalt.length >= 40);
+  const v = await req('POST', '/api/webauthn/login/verify', { body: { challengeId, response: { id: 'unknown', response: {} } } });
+  assert.equal(v.statusCode, 401);
+});
+
+test('session idle timeout', async () => {
+  const { cookie } = login();
+  repo.db.prepare('UPDATE sessions SET last_seen_at = ?').run(Date.now() - 16 * 60_000);
+  assert.equal((await req('GET', '/api/vault', { cookie })).statusCode, 401);
+});
+
+test('logout deletes the server-side session', async () => {
+  const { cookie } = login();
+  assert.equal((await req('POST', '/api/logout', { cookie, body: {} })).statusCode, 200);
+  assert.equal((await req('GET', '/api/vault', { cookie })).statusCode, 401);
+});
+
+// ------------------------------------------------------------------ vault
+test('vault init validates KDF floor and is one-shot', async () => {
+  const { cookie } = login();
+  assert.equal((await req('POST', '/api/vault/init', { cookie, body: { kdf: { ...kdf(), m: 1024 }, wrappedKey: blob() } })).statusCode, 400);
+  assert.equal((await req('POST', '/api/vault/init', { cookie, body: { kdf: kdf(), wrappedKey: 'plaintext' } })).statusCode, 400);
+  assert.equal((await req('POST', '/api/vault/init', { cookie, body: { kdf: { ...kdf(), extra: 1 }, wrappedKey: blob() } })).statusCode, 400);
+  assert.equal((await req('POST', '/api/vault/init', { cookie, body: { kdf: kdf(), wrappedKey: blob() } })).statusCode, 200);
+  assert.equal((await req('POST', '/api/vault/init', { cookie, body: { kdf: kdf(), wrappedKey: blob() } })).statusCode, 409);
+});
+
+test('entries CRUD with optimistic concurrency and validation', async () => {
+  const { cookie } = login();
+  await req('POST', '/api/vault/init', { cookie, body: { kdf: kdf(), wrappedKey: blob() } });
+  const id = crypto.randomUUID();
+  assert.equal((await req('POST', '/api/entries', { cookie, body: { id: 'not-a-uuid', blob: blob() } })).statusCode, 400);
+  assert.equal((await req('POST', '/api/entries', { cookie, body: { id, blob: 'secret=JBSWY3DP' } })).statusCode, 400);
+  assert.equal((await req('POST', '/api/entries', { cookie, body: { id, blob: blob() } })).statusCode, 201);
+  assert.equal((await req('POST', '/api/entries', { cookie, body: { id, blob: blob() } })).statusCode, 409);
+  assert.equal((await req('PUT', `/api/entries/${id}`, { cookie, body: { blob: blob(), revision: 1 } })).statusCode, 200);
+  assert.equal((await req('PUT', `/api/entries/${id}`, { cookie, body: { blob: blob(), revision: 1 } })).statusCode, 409);
+  const v = (await req('GET', '/api/vault', { cookie })).json();
+  assert.equal(v.entries.length, 1);
+  assert.equal(v.entries[0].revision, 2);
+  assert.equal((await req('DELETE', `/api/entries/${id}`, { cookie })).statusCode, 200);
+  assert.equal((await req('DELETE', `/api/entries/${id}`, { cookie })).statusCode, 404);
+});
+
+test('key rotation is atomic and requires the complete entry set', async () => {
+  const { cookie } = login();
+  await req('POST', '/api/vault/init', { cookie, body: { kdf: kdf(), wrappedKey: blob() } });
+  const ids = [crypto.randomUUID(), crypto.randomUUID()];
+  for (const id of ids) await req('POST', '/api/entries', { cookie, body: { id, blob: blob() } });
+  const other = login({ userId: repo.db.prepare('SELECT user_id FROM sessions LIMIT 1').get().user_id }); // another device, same account
+
+  const partial = await req('PUT', '/api/vault/key', { cookie, body: { kdf: kdf(), wrappedKey: blob(), keyVersion: 1, entries: [{ id: ids[0], blob: blob() }] } });
+  assert.equal(partial.statusCode, 409);
+  const stale = await req('PUT', '/api/vault/key', { cookie, body: { kdf: kdf(), wrappedKey: blob(), keyVersion: 7, entries: ids.map((id) => ({ id, blob: blob() })) } });
+  assert.equal(stale.statusCode, 409);
+
+  repo.credentials.setPrf(other.credId, blob());
+  const newBlobs = ids.map((id) => ({ id, blob: blob() }));
+  const ok = await req('PUT', '/api/vault/key', { cookie, body: { kdf: kdf(), wrappedKey: blob(), keyVersion: 1, entries: newBlobs } });
+  assert.equal(ok.statusCode, 200);
+  assert.equal(ok.json().keyVersion, 2);
+  const v = (await req('GET', '/api/vault', { cookie })).json();
+  assert.deepEqual(v.entries.map((e) => e.blob).sort(), newBlobs.map((e) => e.blob).sort());
+  assert.equal(repo.credentials.get(other.credId).prf_wrapped_key, null, 'PRF wraps cleared');
+  assert.equal((await req('GET', '/api/vault', { cookie: other.cookie })).statusCode, 401, 'other sessions signed out');
+});
+
+test('key rotation requires recent re-auth', async () => {
+  const { cookie } = login({ authAgoMs: 10 * 60_000 });
+  const r = await req('PUT', '/api/vault/key', { cookie, body: { kdf: kdf(), wrappedKey: blob(), keyVersion: 1, entries: [] } });
+  assert.equal(r.json().error, 'reauth_required');
+});
+
+test('cannot delete the last passkey; deleting needs recent auth', async () => {
+  const a = login();
+  const del1 = await req('DELETE', `/api/credentials/${a.credId}`, { cookie: a.cookie });
+  assert.equal(del1.json().error, 'last_credential');
+  const b = login({ authAgoMs: 10 * 60_000, userId: a.userId });
+  assert.equal((await req('DELETE', `/api/credentials/${a.credId}`, { cookie: b.cookie })).json().error, 'reauth_required');
+  const c = login({ userId: a.userId });
+  assert.equal((await req('DELETE', `/api/credentials/${a.credId}`, { cookie: c.cookie })).statusCode, 200);
+  assert.equal((await req('GET', '/api/vault', { cookie: a.cookie })).statusCode, 401, 'sessions of deleted passkey are gone');
+});
+
+test('unknown API routes return JSON 404, internals are not leaked', async () => {
+  const r = await req('GET', '/api/nope');
+  assert.equal(r.statusCode, 404);
+  assert.deepEqual(r.json(), { error: 'not_found' });
+});
+
+// ------------------------------------------------------------------ multi-user / free tier
+async function initVault(cookie) {
+  const r = await req('POST', '/api/vault/init', { cookie, body: { kdf: kdf(), wrappedKey: blob() } });
+  assert.equal(r.statusCode, 200);
+}
+
+test('users are fully isolated from each other', async () => {
+  const alice = login();
+  const bob = login();
+  await initVault(alice.cookie);
+  await initVault(bob.cookie);
+  const id = crypto.randomUUID();
+  assert.equal((await req('POST', '/api/entries', { cookie: alice.cookie, body: { id, blob: blob() } })).statusCode, 201);
+  // Bob sees nothing of Alice and cannot touch her entry, even knowing its id.
+  assert.equal((await req('GET', '/api/vault', { cookie: bob.cookie })).json().entries.length, 0);
+  assert.equal((await req('PUT', `/api/entries/${id}`, { cookie: bob.cookie, body: { blob: blob(), revision: 1 } })).statusCode, 404);
+  assert.equal((await req('DELETE', `/api/entries/${id}`, { cookie: bob.cookie })).statusCode, 404);
+  // Same UUID in Bob's vault does not collide with Alice's.
+  assert.equal((await req('POST', '/api/entries', { cookie: bob.cookie, body: { id, blob: blob() } })).statusCode, 201);
+  // Passkeys, events and credential operations are scoped too.
+  assert.equal((await req('GET', '/api/credentials', { cookie: bob.cookie })).json().length, 1);
+  assert.equal((await req('DELETE', `/api/credentials/${alice.credId}`, { cookie: bob.cookie })).statusCode, 404);
+  assert.equal((await req('DELETE', `/api/credentials/${alice.credId}/prf`, { cookie: bob.cookie })).statusCode, 404);
+  const aliceEvents = (await req('GET', '/api/events', { cookie: alice.cookie })).json();
+  const bobEvents = (await req('GET', '/api/events', { cookie: bob.cookie })).json();
+  assert.equal(aliceEvents.filter((e) => e.type === 'entry_added').length, 1);
+  assert.equal(bobEvents.filter((e) => e.type === 'entry_added').length, 1);
+});
+
+test('free tier: entry limit is enforced per user', async () => {
+  await withApp({ REGISTRATION: 'open', ENTRY_LIMIT: '5' }, async (a, r) => {
+    const uid = r.users.create(r.newHandle(), null);
+    const credId = crypto.randomBytes(16).toString('base64url');
+    r.credentials.insert({ id: credId, user_id: uid, public_key: Buffer.alloc(10), counter: 0, transports: '[]', name: 't', device_type: 'x', backed_up: 0 });
+    const token = crypto.randomBytes(32).toString('base64url');
+    r.sessions.create(sha256(token), uid, credId);
+    const cookie = `__Host-vaultotp=${token}`;
+    const call = (method, url, body) => a.inject({ method, url, headers: { cookie, origin: ORIGIN, ...(body ? { 'content-type': 'application/json' } : {}) }, payload: body ? JSON.stringify(body) : undefined });
+    await call('POST', '/api/vault/init', { kdf: kdf(), wrappedKey: blob() });
+    const status = (await call('GET', '/api/status')).json();
+    assert.equal(status.entryLimit, 5);
+    assert.equal(status.registration, 'open');
+    assert.equal(status.setupRequired, false);
+    const ids = [];
+    for (let i = 0; i < 5; i++) {
+      const id = crypto.randomUUID();
+      ids.push(id);
+      assert.equal((await call('POST', '/api/entries', { id, blob: blob() })).statusCode, 201);
+    }
+    const sixth = await call('POST', '/api/entries', { id: crypto.randomUUID(), blob: blob() });
+    assert.equal(sixth.statusCode, 409);
+    assert.equal(sixth.json().error, 'entry_limit');
+    assert.equal((await call('DELETE', `/api/entries/${ids[0]}`)).statusCode, 200);
+    assert.equal((await call('POST', '/api/entries', { id: crypto.randomUUID(), blob: blob() })).statusCode, 201, 'slot freed after delete');
+    // Per-user override (e.g. a supporter) lifts the limit for that account only.
+    r.db.prepare('UPDATE users SET entry_limit = 10 WHERE id = ?').run(uid);
+    assert.equal((await call('POST', '/api/entries', { id: crypto.randomUUID(), blob: blob() })).statusCode, 201);
+  });
+});
+
+test('sign-up is closed in token mode and open (with options) in open mode', async () => {
+  assert.equal((await req('POST', '/api/signup/options', { body: {} })).json().error, 'registration_closed');
+  assert.equal((await req('POST', '/api/signup/verify', { body: {} })).json().error, 'registration_closed');
+  await withApp({ REGISTRATION: 'open' }, async (a) => {
+    const r = await a.inject({ method: 'POST', url: '/api/signup/options', headers: { origin: ORIGIN, 'content-type': 'application/json' }, payload: '{}' });
+    assert.equal(r.statusCode, 200);
+    const { options } = r.json();
+    assert.match(options.user.name, /^VaultOTP-/);
+    assert.equal(options.excludeCredentials.length, 0);
+    const bad = await a.inject({ method: 'POST', url: '/api/signup/verify', headers: { origin: ORIGIN, 'content-type': 'application/json' }, payload: JSON.stringify({ challengeId: r.json().challengeId, response: { id: 'x', response: {} } }) });
+    assert.equal(bad.statusCode, 400);
+  });
+});
+
+test('MAX_USERS caps sign-ups', async () => {
+  await withApp({ REGISTRATION: 'open', MAX_USERS: '1' }, async (a, r) => {
+    r.users.create(r.newHandle(), null);
+    const res = await a.inject({ method: 'POST', url: '/api/signup/options', headers: { origin: ORIGIN, 'content-type': 'application/json' }, payload: '{}' });
+    assert.equal(res.statusCode, 503);
+    assert.equal(res.json().error, 'signups_full');
+  });
+});
+
+test('recovery code: wrong code refused, valid code yields options for that account only; brute force is rate limited', async () => {
+  const { newRecoveryCode } = await import('../server/db.js');
+  const code = newRecoveryCode();
+  assert.match(code, /^([0-9A-HJKMNP-TV-Z]{4}-){7}[0-9A-HJKMNP-TV-Z]{4}$/);
+  const owner = login();
+  const { createHash } = await import('node:crypto');
+  const norm = (c) => c.toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1').replace(/[^0-9A-Z]/g, '');
+  repo.users.setRecovery(owner.userId, createHash('sha256').update(`vaultotp-recovery:${norm(code)}`).digest('hex'));
+  const handle = repo.users.get(owner.userId).handle;
+
+  assert.equal((await req('POST', '/api/recovery/options', { body: { code: 'AAAA-BBBB' } })).json().error, 'invalid_recovery_code');
+  const ok = await req('POST', '/api/recovery/options', { body: { code: code.toLowerCase().replace(/-/g, ' ') } });
+  assert.equal(ok.statusCode, 200, 'tolerant of case and separators');
+  assert.equal(ok.json().options.user.id, handle);
+  assert.equal(ok.json().options.excludeCredentials.length, 1);
+  let limited = false;
+  for (let i = 0; i < 6; i++) {
+    const r = await req('POST', '/api/recovery/options', { body: { code: `XXXX-${i}` } });
+    if (r.statusCode === 429) limited = true;
+  }
+  assert.ok(limited, 'recovery attempts are rate limited');
+});
+
+test('account deletion removes everything and needs recent auth', async () => {
+  const stale = login({ authAgoMs: 10 * 60_000 });
+  assert.equal((await req('DELETE', '/api/account', { cookie: stale.cookie })).json().error, 'reauth_required');
+  const u = login();
+  await initVault(u.cookie);
+  await req('POST', '/api/entries', { cookie: u.cookie, body: { id: crypto.randomUUID(), blob: blob() } });
+  assert.equal((await req('DELETE', '/api/account', { cookie: u.cookie })).statusCode, 200);
+  assert.equal(repo.users.get(u.userId), undefined);
+  assert.equal(repo.db.prepare('SELECT COUNT(*) n FROM entries WHERE user_id = ?').get(u.userId).n, 0);
+  assert.equal(repo.db.prepare('SELECT COUNT(*) n FROM credentials WHERE user_id = ?').get(u.userId).n, 0);
+  assert.equal(repo.db.prepare('SELECT COUNT(*) n FROM events WHERE user_id = ?').get(u.userId).n, 0);
+  assert.equal((await req('GET', '/api/vault', { cookie: u.cookie })).statusCode, 401);
+  assert.ok(repo.users.get(stale.userId), 'other users untouched');
+});
+
+test('regenerating the recovery code needs recent auth and invalidates the old one', async () => {
+  const u = login();
+  const r1 = await req('POST', '/api/account/recovery-code', { cookie: u.cookie, body: {} });
+  const code1 = r1.json().recoveryCode;
+  const r2 = await req('POST', '/api/account/recovery-code', { cookie: u.cookie, body: {} });
+  const code2 = r2.json().recoveryCode;
+  assert.notEqual(code1, code2);
+  assert.equal((await req('POST', '/api/recovery/options', { body: { code: code1 } })).statusCode, 403);
+  assert.equal((await req('POST', '/api/recovery/options', { body: { code: code2 } })).statusCode, 200);
+});
+
+test('old schema is refused with a clear message', () => {
+  const r = openDb(':memory:');
+  r.meta.set('schema_version', '1');
+  // Re-open logic is exercised through a file DB.
+  return import('node:fs').then(async (fs) => {
+    const os = await import('node:os');
+    const p = (await import('node:path')).join(fs.mkdtempSync((await import('node:path')).join(os.tmpdir(), 'v-')), 'db');
+    const first = openDb(p);
+    first.meta.set('schema_version', '1');
+    first.db.close();
+    assert.throws(() => openDb(p), /schema version 1/);
+  });
+});
+
+test('numeric config is read from the provided env (regression)', () => {
+  const c = loadConfig({ ...env, ENTRY_LIMIT: '5', SESSION_IDLE_MINUTES: '7', MAX_USERS: '3' });
+  assert.equal(c.entryLimit, 5);
+  assert.equal(c.sessionIdleMinutes, 7);
+  assert.equal(c.maxUsers, 3);
+  assert.throws(() => loadConfig({ ...env, ENTRY_LIMIT: '0' }), /ENTRY_LIMIT/);
+  assert.throws(() => loadConfig({ ...env, REGISTRATION: 'anyone' }), /REGISTRATION/);
+  assert.throws(() => loadConfig({ ...env, PRIVACY_URL: 'http://x.test' }), /https/);
+});

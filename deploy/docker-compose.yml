@@ -1,0 +1,40 @@
+# Both containers use host networking so that:
+#  - Caddy can bind ONLY to the WireGuard interface address (VPN_BIND_IP), and
+#  - the app sees real client IPs and listens only on 127.0.0.1.
+# Nothing is exposed on the public interface.
+services:
+  app:
+    build: ..
+    restart: unless-stopped
+    network_mode: host
+    env_file: ../.env
+    environment:
+      HOST: 127.0.0.1
+      PORT: "3000"
+      TRUST_PROXY: 127.0.0.1
+      DB_PATH: /data/vaultotp.db
+    volumes:
+      - vaultotp-data:/data
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    network_mode: host
+    env_file: ../.env
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    depends_on: [app]
+
+volumes:
+  vaultotp-data:
+  caddy-data:
+  caddy-config:

@@ -1,0 +1,45 @@
+# Public free tier: same image, REGISTRATION=open, ENTRY_LIMIT=5.
+services:
+  app:
+    build: ../..
+    restart: unless-stopped
+    network_mode: host
+    env_file: ../../.env.hosted
+    environment:
+      HOST: 127.0.0.1
+      PORT: "3000"
+      TRUST_PROXY: 127.0.0.1
+      DB_PATH: /data/vaultotp.db
+    volumes:
+      - vaultotp-data:/data
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    network_mode: host
+    env_file: ../../.env.hosted
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    depends_on: [app]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  vaultotp-data:
+  caddy-data:
+  caddy-config:
