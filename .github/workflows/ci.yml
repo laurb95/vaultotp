@@ -25,7 +25,7 @@ jobs:
         env:
           CHROME_PATH: /usr/bin/google-chrome
       - name: Publish build hashes
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-manifest
           path: client/dist/build-manifest.json
