@@ -30,6 +30,9 @@ jobs:
         env:
           GIT_COMMIT: ${{ github.sha }}
       - run: npm test
+      # Branded Chrome (137+) ignores --load-extension; the extension test uses Chrome for Testing.
+      - name: Chrome for Testing (for the extension test)
+        run: echo "EXT_CHROME_PATH=$(npx -y @puppeteer/browsers install chrome@stable --path "$RUNNER_TEMP/cft" | tail -n1 | awk '{print $2}')" >> "$GITHUB_ENV"
       - name: End-to-end (Chrome + virtual passkey + extension)
         run: npm run test:e2e
         env:

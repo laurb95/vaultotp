@@ -92,7 +92,8 @@ await new Promise((r) => proxy.listen(FRONT, '127.0.0.1', r));
 
 // ---------------------------------------------------------------- Chrome with the extension
 const context = await chromium.launchPersistentContext(path.join(tmp, 'profile'), {
-  executablePath: process.env.CHROME_PATH || '/usr/bin/google-chrome',
+  // Branded Chrome 137+ ignores --load-extension: use Chrome for Testing or Chromium (EXT_CHROME_PATH).
+  executablePath: process.env.EXT_CHROME_PATH || process.env.CHROME_PATH || '/usr/bin/google-chrome',
   headless: true,
   args: ['--no-sandbox', `--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`, '--disable-features=DisableLoadExtensionCommandLineSwitch'],
 });

@@ -171,7 +171,7 @@ npm ci
 npm run build
 ORIGIN=http://localhost:3000 RP_ID=localhost ALLOWED_CIDRS=127.0.0.1/32,::1/128 npm start
 npm test                                         # unit + API tests
-CHROME_PATH=/usr/bin/google-chrome npm run test:e2e   # real Chrome + virtual passkey: private, public free tier, client pentest, extension vs. malicious proxy
+CHROME_PATH=/usr/bin/google-chrome npm run test:e2e   # (extension test: EXT_CHROME_PATH=<Chrome for Testing>) real Chrome + virtual passkey: private, public free tier, client pentest, extension vs. malicious proxy
 npm run screenshots                              # every screen at 320 / 375 / 820 / 1366 px
 npm run build:extension                          # VaultOTP Verify -> extension/dist (load unpacked in chrome://extensions)
 ```
