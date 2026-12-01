@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 export const MAX_EVENTS_PER_USER = 1000;
 export const KINDS = ['totp', 'login'];
 
@@ -20,7 +20,10 @@ CREATE TABLE IF NOT EXISTS users (
   vault         TEXT,                          -- JSON { kdf, wrappedKey, keyVersion } (wrapped key is ciphertext)
   recovery_hash TEXT UNIQUE,                   -- sha256(recovery code); the code itself is shown once
   entry_limit   INTEGER,                       -- per-user override of the 2FA code limit; NULL = server default
-  password_limit INTEGER                       -- per-user override of the password limit; NULL = server default
+  password_limit INTEGER,                      -- per-user override of the password limit; NULL = server default
+  head          TEXT,                          -- encrypted vault head (item versions + monotonic seq), opaque to the server
+  head_seq      INTEGER NOT NULL DEFAULT 0,    -- plaintext copy of the head sequence, only for compare-and-swap
+  strict        INTEGER NOT NULL DEFAULT 0     -- maximum-security mode (device-bound passkeys only, no PRF unlock)
 );
 
 -- Passkeys. prf_wrapped_key is the vault key encrypted (client-side) with a key
@@ -121,6 +124,10 @@ export function openDb(dbPath) {
       migrate2to3(db);
       v = '3';
     }
+    if (v === '3') {
+      migrate3to4(db);
+      v = '4';
+    }
     if (v !== String(SCHEMA_VERSION)) {
       throw new Error(`Database schema version ${v ?? '1'} is not supported by this build (expects ${SCHEMA_VERSION}). ` +
         'Export an encrypted backup with the old version and import it into a fresh database.');
@@ -140,6 +147,16 @@ function migrate2to3(db) {
     db.exec("ALTER TABLE entries ADD COLUMN kind TEXT NOT NULL DEFAULT 'totp' CHECK (kind IN ('totp', 'login'))");
     db.exec('ALTER TABLE users ADD COLUMN password_limit INTEGER');
     db.prepare("UPDATE meta SET value = '3' WHERE key = 'schema_version'").run();
+  })();
+}
+
+/** v3 → v4: encrypted vault head (rollback protection) and maximum-security mode. */
+function migrate3to4(db) {
+  db.transaction(() => {
+    db.exec('ALTER TABLE users ADD COLUMN head TEXT');
+    db.exec('ALTER TABLE users ADD COLUMN head_seq INTEGER NOT NULL DEFAULT 0');
+    db.exec('ALTER TABLE users ADD COLUMN strict INTEGER NOT NULL DEFAULT 0');
+    db.prepare("UPDATE meta SET value = '4' WHERE key = 'schema_version'").run();
   })();
 }
 
@@ -190,6 +207,11 @@ function createRepo(db) {
         return raw ? JSON.parse(raw) : null;
       },
       setVault: (id, v) => stmt('UPDATE users SET vault = ? WHERE id = ?').run(JSON.stringify(v), id),
+      head: (id) => stmt('SELECT head, head_seq FROM users WHERE id = ?').get(id),
+      /** Compare-and-swap of the encrypted head: succeeds only if the stored seq is `expected`. */
+      casHead: (id, expected, head) =>
+        stmt('UPDATE users SET head = ?, head_seq = head_seq + 1 WHERE id = ? AND head_seq = ?').run(head, id, expected).changes === 1,
+      setStrict: (id, on) => stmt('UPDATE users SET strict = ? WHERE id = ?').run(on ? 1 : 0, id),
       remove: (id) => stmt('DELETE FROM users WHERE id = ?').run(id),
     },
 
@@ -202,7 +224,7 @@ function createRepo(db) {
       getOwned: (userId, id) => stmt('SELECT * FROM credentials WHERE id = ? AND user_id = ?').get(id, userId),
       insert: (c) => stmt(`INSERT INTO credentials (id, user_id, public_key, counter, transports, name, device_type, backed_up, created_at)
                            VALUES (@id, @user_id, @public_key, @counter, @transports, @name, @device_type, @backed_up, @created_at)`).run({ ...c, created_at: now() }),
-      touch: (id, counter) => stmt('UPDATE credentials SET counter = ?, last_used_at = ? WHERE id = ?').run(counter, now(), id),
+      touch: (id, counter, backedUp) => stmt('UPDATE credentials SET counter = ?, last_used_at = ?, backed_up = MAX(backed_up, ?) WHERE id = ?').run(counter, now(), backedUp ? 1 : 0, id),
       remove: (userId, id) => stmt('DELETE FROM credentials WHERE id = ? AND user_id = ?').run(id, userId),
       setPrf: (userId, id, wrapped) => stmt('UPDATE credentials SET prf_wrapped_key = ? WHERE id = ? AND user_id = ?').run(wrapped, id, userId),
       clearAllPrf: (userId) => stmt('UPDATE credentials SET prf_wrapped_key = NULL WHERE user_id = ?').run(userId),
@@ -216,6 +238,9 @@ function createRepo(db) {
       },
       get: (tokenHash) => stmt('SELECT * FROM sessions WHERE token_hash = ?').get(tokenHash),
       touch: (tokenHash) => stmt('UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?').run(now(), tokenHash),
+      /** Maximum-security mode: end every session opened with a synced (backed-up) passkey. */
+      removeNotDeviceBound: (userId) => stmt(`DELETE FROM sessions WHERE user_id = ? AND credential_id IN
+        (SELECT id FROM credentials WHERE user_id = ? AND (device_type != 'singleDevice' OR backed_up = 1))`).run(userId, userId).changes,
       reauth: (tokenHash) => stmt('UPDATE sessions SET auth_at = ?, last_seen_at = ? WHERE token_hash = ?').run(now(), now(), tokenHash),
       remove: (tokenHash) => stmt('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash),
       removeOthers: (userId, tokenHash) => stmt('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').run(userId, tokenHash),

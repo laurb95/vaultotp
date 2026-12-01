@@ -22,6 +22,13 @@ The interface is available in **English and Romanian** (browser language by
 default; switch in the footer or Settings). Strings live in `client/src/i18n.js`;
 `test/i18n.test.js` fails if a key is missing in either language.
 
+## Updates and releases
+
+Updates come from GitHub releases (signed tags). On a server:
+`deploy/update.sh latest <private|hosted>`. Full procedure, rollback and release
+verification: **[docs/UPDATING.md](docs/UPDATING.md)** · **[Română](docs/UPDATING.ro.md)**.
+What changed in each version: **[CHANGELOG.md](CHANGELOG.md)**.
+
 ## Security review
 
 A white-box review and penetration test (WebAuthn attacks with real signatures,
@@ -70,24 +77,35 @@ passkey in Settings. Requires an authenticator/browser with PRF support
 (recent Chrome/Edge, Safari 18+, iOS 18+, Android with Google Password
 Manager, YubiKey 5 via hmac-secret).
 
-**Verify what you run:** the build is deterministic. Check out the same tag,
-`npm ci && npm run build`, then
+**Rollback protection:** every item has an encrypted version and the vault an
+encrypted head that the server cannot forge; writes are compare-and-swapped and
+each device remembers the newest state it saw. Replayed, restored, hidden or rolled
+back data is detected on unlock and blocks changes until the user decides
+([design](docs/design/rollback-protection.md)).
+
+**Verify what you run:** releases are signed (Ed25519, key in `release-key.json`)
+and the build is deterministic.
 
 ```bash
-npm run verify-instance -- https://otp.bbutech.ro
+npm run verify-instance -- https://otp.bbutech.ro            # against the signed release
+npm run verify-instance -- https://otp.bbutech.ro --local    # against your own build of the same tag
 ```
 
-It downloads every file the browser runs, hashes it itself (the instance's own
-manifest is not trusted), compares with your local build and checks the CSP /
-security headers. Exit code 1 on any difference. CI also publishes the hashes
-(`build-manifest.json`) for every commit.
+It checks the signature, hashes every file the browser runs itself, and checks the
+CSP / security headers; exit code 1 on any difference. The **VaultOTP Verify**
+browser extension does the same check automatically on every page load and warns
+before you type the master password ([extension/README.md](extension/README.md),
+[design](docs/design/code-verification.md)).
 
-**Residual risks (cannot be eliminated by any web vault; see
-[docs/SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md)):** malware on an unlocked
-device; a malicious server *operator* serving modified JavaScript (detectable with
-`npm run verify-instance`); rollback of entries by whoever controls the database.
-If you lose the master password **and** have no emergency key, the data is
-unrecoverable.
+**Maximum-security mode** (per account, Settings): only device-bound passkeys, no
+passkey unlock, 1-minute auto-lock, lock on tab switch, hidden codes, master
+password for every saved password ([design](docs/design/maximum-security-mode.md)).
+
+**What remains (see [docs/SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md)):** malware
+on an unlocked device; a malicious operator serving modified code to users who
+use neither the extension nor `verify-instance` (detection, not prevention); a
+whole-vault rollback shown to a device that never saw the newer state. If you lose
+the master password **and** have no emergency key, the data is unrecoverable.
 
 ## Deploy (Docker + Caddy + WireGuard)
 
@@ -117,6 +135,9 @@ docker compose -f deploy/docker-compose.yml exec app node scripts/enroll-token.j
 ```
 Prints a single-use, 15-minute enrollment link. The master password is still
 required to decrypt the vault.
+
+### Updating
+See [docs/UPDATING.md](docs/UPDATING.md): `deploy/update.sh latest private`.
 
 ### Backups
 - *In-app:* Settings → "Export criptat" (JSON, opens only with the master
@@ -150,18 +171,22 @@ npm ci
 npm run build
 ORIGIN=http://localhost:3000 RP_ID=localhost ALLOWED_CIDRS=127.0.0.1/32,::1/128 npm start
 npm test                                         # unit + API tests
-CHROME_PATH=/usr/bin/google-chrome npm run test:e2e   # real Chrome + virtual passkey: private, public free tier, client pentest
+CHROME_PATH=/usr/bin/google-chrome npm run test:e2e   # real Chrome + virtual passkey: private, public free tier, client pentest, extension vs. malicious proxy
 npm run screenshots                              # every screen at 320 / 375 / 820 / 1366 px
+npm run build:extension                          # VaultOTP Verify -> extension/dist (load unpacked in chrome://extensions)
 ```
 
 ## Layout
 ```
 server/   Fastify API: network gate, WebAuthn, sessions, opaque vault storage (SQLite)
 client/   Vanilla JS SPA: Argon2id (hash-wasm), WebCrypto, TOTP, QR (jsQR), bundled by esbuild
-scripts/  build + enrollment-token CLI
-deploy/   docker-compose + Caddyfile (private/VPN and hosted/public), WireGuard + nftables examples
-test/     node:test unit/API tests     e2e/  Playwright end-to-end + screenshots
-docs/     user guide (EN/RO), privacy notice draft (RO)
+shared/   code shared by Node scripts and the extension: release signature, served-code policy
+scripts/  build, enrollment token, release key/signing, verify-instance, verify-dist, extension build
+extension/ VaultOTP Verify browser extension (Chromium MV3)
+release/  where deploy/update.sh puts the release signature for the Docker build
+deploy/   docker-compose + Caddyfile (private/VPN and hosted/public), WireGuard + nftables, update.sh
+test/     node:test unit/API/pentest tests     e2e/  Playwright end-to-end, pentest, extension, screenshots
+docs/     user guide and update guide (EN/RO), security review, design docs, privacy notice draft (RO)
 ```
 
 ## Security & license

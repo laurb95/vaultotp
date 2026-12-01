@@ -121,7 +121,7 @@ try {
 
   step('server stores only ciphertext');
   const raw = await page.evaluate(async () => (await fetch('/api/vault')).text());
-  for (const s of [SECRET, 'GitHub', 'ACME', 'me@example.com', 'HXDMVJECJJWSRB3HWIZR4IFUGFTMXBOZ']) assert.ok(!raw.includes(s), `plaintext ${s} visible in API`);
+  for (const s of [SECRET, 'GitHub', 'Rollback Probe', 'After Accept', 'ACME', 'me@example.com', 'HXDMVJECJJWSRB3HWIZR4IFUGFTMXBOZ']) assert.ok(!raw.includes(s), `plaintext ${s} visible in API`);
 
   // ---------------------------------------------------------------- password manager
   const dlg = () => page.locator('dialog').last();
@@ -369,9 +369,139 @@ try {
   await page.locator('dialog').last().getByRole('button', { name: 'Șterge' }).click();
   await page.waitForFunction(() => document.querySelectorAll('.entry').length === 1);
 
+  // ---------------------------------------------------------------- rollback protection
+  // A malicious or restored server is simulated by writing old rows straight into the DB.
+  const Database = (await import('better-sqlite3')).default;
+  const sql = new Database(DB);
+  const relock = async () => {
+    await page.reload();
+    await page.locator('input[type=password]').fill(PW3);
+    await page.getByRole('button', { name: 'Deblochează' }).click();
+    await page.waitForFunction(() => document.querySelectorAll('.entry').length >= 1, null, { timeout: 20000 });
+  };
+  const banner = page.locator('.warn.integrity');
+
+  step('rollback: a server that strips the head is detected on a device that saw it');
+  const withHead = sql.prepare('SELECT head, head_seq FROM users').get();
+  sql.prepare('UPDATE users SET head = NULL, head_seq = 0').run();
+  await relock();
+  await banner.waitFor();
+  assert.match(await banner.textContent(), /lipsește, deși acest dispozitiv a văzut-o/);
+  sql.prepare('UPDATE users SET head = ?, head_seq = ?').run(withHead.head, withHead.head_seq);
+  await relock();
+  assert.equal(await banner.count(), 0);
+
+  step('rollback: a pre-2.0 vault (no head, device never saw one) gets one on unlock, no warning');
+  sql.prepare('UPDATE users SET head = NULL, head_seq = 0').run();
+  await page.evaluate(() => Object.keys(localStorage).filter((k) => /^vaultotp\.(v4|hw)\./.test(k)).forEach((k) => localStorage.removeItem(k)));
+  await relock();
+  assert.equal(await banner.count(), 0);
+  assert.ok(sql.prepare('SELECT head FROM users').get().head?.startsWith('v1.'), 'head created');
+
+  step('rollback: an item replaced with its old ciphertext is detected and writes are blocked');
+  const snap = () => ({ ...sql.prepare('SELECT id, blob FROM entries WHERE kind = ?').get('totp'), ...sql.prepare('SELECT head, head_seq FROM users').get() });
+  const old = snap();
+  await page.locator('.entry').first().getByRole('button', { name: 'Editează' }).click();
+  await page.getByPlaceholder('ex. GitHub').fill('Rollback Probe');
+  await page.getByRole('button', { name: 'Salvează' }).click();
+  await page.locator('.entry', { hasText: 'Rollback Probe' }).waitFor();
+  const cur = snap();
+  assert.ok(cur.head_seq > old.head_seq);
+  sql.prepare('UPDATE entries SET blob = ? WHERE id = ?').run(old.blob, old.id);
+  await relock();
+  await banner.waitFor();
+  assert.match(await banner.textContent(), /înlocuite cu o versiune mai veche/);
+  await page.locator('.entry').first().getByRole('button', { name: 'Editează' }).click();
+  await page.getByPlaceholder('ex. GitHub').fill('Should Not Save');
+  await page.getByRole('button', { name: 'Salvează' }).click();
+  await waitToast(/Modificările sunt blocate/);
+  await page.keyboard.press('Escape');
+  assert.equal(sql.prepare('SELECT blob FROM entries WHERE id = ?').get(old.id).blob, old.blob, 'nothing written');
+
+  step('rollback: a whole-vault rollback (old head + old items, consistent) is caught by the device high-water mark');
+  sql.prepare('UPDATE users SET head = ?, head_seq = ?').run(old.head, old.head_seq);
+  await relock();
+  await banner.waitFor();
+  assert.match(await banner.textContent(), /mai vechi decât versiunea pe care acest dispozitiv/);
+
+  step('rollback: a hidden (server-deleted) item is detected; restoring the real state clears the warning');
+  sql.prepare('UPDATE entries SET blob = ? WHERE id = ?').run(cur.blob, cur.id);
+  sql.prepare('UPDATE users SET head = ?, head_seq = ?').run(cur.head, cur.head_seq);
+  const hidden = sql.prepare('SELECT * FROM entries WHERE id = ?').get(cur.id);
+  sql.prepare('DELETE FROM entries WHERE id = ?').run(cur.id);
+  await page.reload();
+  await page.locator('input[type=password]').fill(PW3);
+  await page.getByRole('button', { name: 'Deblochează' }).click();
+  await banner.waitFor({ timeout: 20000 });
+  assert.match(await banner.textContent(), /lipsesc/);
+  const cols = Object.keys(hidden);
+  sql.prepare(`INSERT INTO entries (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`).run(...cols.map((c) => hidden[c]));
+  await relock();
+  assert.equal(await banner.count(), 0, 'restoring the real state clears the warning');
+
+  step('rollback: the user can explicitly accept the server state (passkey confirmation), then writes work again');
+  sql.prepare('UPDATE entries SET blob = ? WHERE id = ?').run(old.blob, old.id);
+  await relock();
+  await banner.waitFor();
+  await banner.getByRole('button', { name: 'Acceptă starea curentă' }).click();
+  await page.locator('dialog').last().getByRole('button', { name: 'Acceptă starea curentă' }).click();
+  await waitToast(/Starea curentă a fost acceptată/);
+  assert.equal(await banner.count(), 0);
+  await relock();
+  assert.equal(await banner.count(), 0, 'accepted state is the new baseline on this device');
+  await page.locator('.entry').first().getByRole('button', { name: 'Editează' }).click();
+  await page.getByPlaceholder('ex. GitHub').fill('After Accept');
+  await page.getByRole('button', { name: 'Salvează' }).click();
+  await page.locator('.entry', { hasText: 'After Accept' }).waitFor();
+  sql.close();
+
+  // ---------------------------------------------------------------- maximum-security mode
+  step('maximum security: turned on from a device-bound passkey');
+  await page.getByRole('button', { name: 'Setări' }).click();
+  await page.getByRole('button', { name: 'Activează securitatea maximă' }).click();
+  await page.locator('dialog').last().getByRole('button', { name: 'Activează securitatea maximă' }).click();
+  await waitToast(/Securitatea maximă este activă/);
+  await page.locator('.card.strict.on').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Activează deblocare cu passkey' }).count(), 0, 'PRF cannot be turned on');
+  await page.getByRole('button', { name: 'Înapoi', exact: true }).click();
+
+  step('maximum security: 2FA codes hidden until tapped, then copied');
+  const codeBtn = page.locator('.entry .code').first();
+  await page.waitForFunction(() => document.querySelector('.entry .code')?.textContent === '••• •••');
+  await codeBtn.click();
+  await page.waitForFunction(() => /^\d{3} \d{3}$/.test(document.querySelector('.entry .code')?.textContent || ''));
+  assert.match(await clip(), /^\d{6}$/);
+
+  step('maximum security: every saved password needs the master password');
+  await page.getByRole('tab', { name: 'Parole' }).click();
+  await page.getByRole('button', { name: 'Copiază parola pentru Cloud' }).click();
+  await dlg().locator('input[type=password]').fill(PW3);
+  await dlg().getByRole('button', { name: 'Continuă' }).click();
+  await waitToast(/Parolă copiată/);
+  assert.equal(await clip(), 'Cl,oud "Pass" 2');
+  await page.getByRole('tab', { name: 'Coduri 2FA' }).click();
+
+  step('maximum security: the vault locks when the tab is hidden');
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    delete document.visibilityState;
+  });
+  await page.getByRole('button', { name: 'Deblochează' }).waitFor();
+  await page.locator('input[type=password]').fill(PW3);
+  await page.getByRole('button', { name: 'Deblochează' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.entry').length >= 1, null, { timeout: 20000 });
+
+  step('maximum security: turned off again');
+  await page.getByRole('button', { name: 'Setări' }).click();
+  await page.getByRole('button', { name: 'Dezactivează securitatea maximă' }).click();
+  await page.locator('dialog').last().getByRole('button', { name: 'Dezactivează securitatea maximă' }).click();
+  await waitToast(/Securitatea maximă a fost dezactivată/);
+  await page.getByRole('button', { name: 'Înapoi', exact: true }).click();
+
   step('DB file has no plaintext');
   const dbBytes = Buffer.concat([DB, `${DB}-wal`].filter((f) => fs.existsSync(f)).map((f) => fs.readFileSync(f)));
-  for (const s of [SECRET, 'GitHub', 'me@example.com', PW1, PW2, PW3, ek1.replace(/-/g, ''), ek2.replace(/-/g, ''), 'ana@bank.ro', 'Manual-Changed-Pass-2026!', generated, 'Mail-Secret-2026!x', 'Shop-Pass-1!']) assert.ok(!dbBytes.includes(s), `plaintext ${s} in DB`);
+  for (const s of [SECRET, 'GitHub', 'Rollback Probe', 'After Accept', 'me@example.com', PW1, PW2, PW3, ek1.replace(/-/g, ''), ek2.replace(/-/g, ''), 'ana@bank.ro', 'Manual-Changed-Pass-2026!', generated, 'Mail-Secret-2026!x', 'Shop-Pass-1!']) assert.ok(!dbBytes.includes(s), `plaintext ${s} in DB`);
 
   step('no console errors / CSP violations');
   const relevant = consoleErrors.filter((e) => !/Failed to load resource: the server responded with a status of (401|403|409)/.test(e));

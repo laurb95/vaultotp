@@ -10,6 +10,9 @@
 - [I forgot my master password](#i-forgot-my-master-password)
 - [The emergency key](#the-emergency-key)
 - [Passkey confirmations](#passkey-confirmations)
+- [Warning: the vault data does not match](#warning-the-vault-data-does-not-match)
+- [Maximum security](#maximum-security)
+- [Checking that the server runs the official code](#checking-that-the-server-runs-the-official-code)
 - [I lost my passkey or phone](#i-lost-my-passkey-or-phone)
 - [The recovery code](#the-recovery-code)
 - [Passkey unlock](#passkey-unlock)
@@ -134,6 +137,46 @@ recovery code, deleting the account — require a passkey verification no older
 than 5 minutes (`REAUTH_WINDOW_SECONDS`). A stolen session cookie alone cannot
 change or delete anything.
 
+
+## Warning: the vault data does not match
+
+Every item carries a hidden version inside its encrypted data, and the vault has an
+encrypted record of all items and their versions. The server can neither read nor
+forge them. Each device also remembers the newest vault version it has seen.
+
+If the server (or whoever controls it) returns an old copy of the vault, restores a
+deleted item, swaps a password for its old value or hides an item, the app shows a
+red warning listing what it found and **blocks all changes**.
+
+- You did nothing unusual: do **not** accept. Export a backup, lock the vault and
+  tell the server operator.
+- The operator announced a restore from backup (or you restored one): choose
+  **Accept the current state** (passkey confirmation). The current server state
+  becomes the new reference on this device.
+
+The warning never means your data was read: it stays encrypted.
+
+## Maximum security
+
+Optional, per account: **Settings → Maximum security**. Turn it on while signed in
+with a device-bound passkey (a security key, or a passkey that is not synced to
+iCloud/Google/a password manager), and add a second one first.
+
+| When it is on | |
+|---|---|
+| Sign-in and confirmations | only device-bound passkeys; synced passkeys are refused by the server and their sessions are ended |
+| Unlock without password (PRF) | off, cannot be turned on |
+| Auto-lock | at most 1 minute, and whenever you leave the tab |
+| 2FA codes | hidden; a tap shows the code for 10 seconds and copies it |
+| Clipboard | cleared after 10 seconds |
+| Saved passwords | master password asked before every reveal or copy |
+
+## Checking that the server runs the official code
+
+Install the **VaultOTP Verify** browser extension
+([extension/README.md](../extension/README.md)). On every visit it checks that the
+page is exactly an official signed release; a green ✓ on its icon means verified.
+If it shows a red warning, do not enter your master password.
 ## I lost my passkey or phone
 
 - **You have another passkey** (another device, a hardware key): sign in with

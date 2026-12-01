@@ -1,100 +1,121 @@
-// Verifies that a running instance serves exactly the code built from this
-// repository. Build the same tag locally first (`git checkout <tag> && npm ci &&
-// npm run build`), then:
+// Verifies that a running instance serves exactly an official, signed VaultOTP
+// release (or exactly your own local build).
 //
 //   node scripts/verify-instance.js https://otp.bbutech.ro
+//       Signed mode (default): downloads build-manifest.json + build-manifest.sig,
+//       checks the Ed25519 signature against release-key.json from this repository,
+//       then hashes every served file ITSELF and compares with the signed manifest.
+//       Options: --min-version 2.0.0   refuse older releases (downgrade protection)
 //
-// It downloads every file the browser runs and hashes it ITSELF (the instance's
-// own manifest is not trusted), compares with the local build, and checks the
-// security headers. Exit code 0 = identical, 1 = mismatch or weak headers.
+//   node scripts/verify-instance.js https://otp.bbutech.ro --local [client/dist/build-manifest.json]
+//       Local mode: compares with a build you made yourself from the same tag
+//       (`git checkout <tag> && npm ci && npm run build`); trusts nobody's signature.
+//
+// Both modes also check the security headers. Exit code 0 = OK, 1 = problem.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { cspProblems, htmlProblems, compareVersions } from '../shared/policy.js';
+import { verifyRelease } from '../shared/release-sig.js';
 
-const REQUIRED_CSP = [
-  "default-src 'none'",
-  "script-src 'self' 'wasm-unsafe-eval'",
-  "frame-ancestors 'none'",
-  "require-trusted-types-for 'script'",
-  "trusted-types 'none'",
-  "base-uri 'none'",
-  "object-src 'none'",
-];
-// In directives that control code execution / exfiltration, these sources are never acceptable.
-const FORBIDDEN_SOURCES = ["'unsafe-inline'", "'unsafe-eval'", '*', 'https:', 'http:', 'data:', 'blob:'];
-const CODE_DIRECTIVES = ['default-src', 'script-src', 'connect-src', 'style-src', 'frame-src', 'worker-src'];
-
-function cspProblems(csp) {
-  const directives = new Map(csp.split(';').map((d) => d.trim().split(/\s+/)).filter((d) => d[0]).map(([k, ...v]) => [k.toLowerCase(), v]));
-  const out = [];
-  for (const name of CODE_DIRECTIVES) {
-    for (const src of directives.get(name) || []) {
-      if (FORBIDDEN_SOURCES.includes(src.toLowerCase())) out.push(`CSP ${name} allows ${src}`);
-    }
-  }
-  return out;
-}
-
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sha = (buf) => `sha256-${crypto.createHash('sha256').update(buf).digest('hex')}`;
 
+function fetcher(origin, fetchImpl) {
+  return async (p) => {
+    const res = await fetchImpl(new URL(p, origin), { redirect: 'error', cache: 'no-store' });
+    return { res, body: Buffer.from(await res.arrayBuffer()) };
+  };
+}
+
 /**
+ * Compares the served files with `local` (a manifest you trust) and checks headers.
  * @param {string} origin e.g. https://otp.bbutech.ro
- * @param {{ files: Record<string,string> }} local manifest from the local build
+ * @param {{ files: Record<string,string> }} local
  * @returns {Promise<{ ok: boolean, problems: string[], checked: number }>}
  */
 export async function verifyInstance(origin, local, fetchImpl = globalThis.fetch) {
   const problems = [];
-  const get = async (p) => {
-    const res = await fetchImpl(new URL(p, origin), { redirect: 'error', cache: 'no-store' });
-    return { res, body: Buffer.from(await res.arrayBuffer()) };
-  };
+  const get = fetcher(origin, fetchImpl);
 
-  // 1. Every file the local build produced must be served byte-for-byte.
+  // 1. Every file of the trusted manifest must be served byte-for-byte.
   for (const [file, expected] of Object.entries(local.files)) {
     const urlPath = file === 'index.html' ? '/' : `/${file}`;
     let got;
     try { got = await get(urlPath); } catch (e) { problems.push(`${file}: fetch failed (${e.message})`); continue; }
     if (!got.res.ok) { problems.push(`${file}: HTTP ${got.res.status}`); continue; }
     const actual = sha(got.body);
-    if (actual !== expected) problems.push(`${file}: hash mismatch (live ${actual.slice(0, 19)}… ≠ local ${expected.slice(0, 19)}…)`);
+    if (actual !== expected) problems.push(`${file}: hash mismatch (live ${actual.slice(0, 19)}… ≠ expected ${expected.slice(0, 19)}…)`);
   }
 
   // 2. The HTML may only load scripts/styles that are part of the build.
-  const html = (await get('/')).body.toString('utf8');
-  for (const m of html.matchAll(/<(?:script|link)\b[^>]*(?:src|href)="([^"]+)"/g)) {
-    const ref = m[1].replace(/^\//, '');
-    if (ref.startsWith('data:')) continue;
-    if (!(ref in local.files)) problems.push(`index.html references a file that is not in the build: ${m[1]}`);
-  }
-  if (/<script(?![^>]*\bsrc=)[^>]*>/i.test(html)) problems.push('index.html contains an inline <script>');
+  const { res, body } = await get('/');
+  problems.push(...htmlProblems(body.toString('utf8'), local.files));
 
   // 3. Security headers.
-  const { res } = await get('/');
-  const csp = res.headers.get('content-security-policy') || '';
-  for (const d of REQUIRED_CSP) if (!csp.includes(d)) problems.push(`CSP is missing: ${d}`);
-  problems.push(...cspProblems(csp));
+  problems.push(...cspProblems(res.headers.get('content-security-policy') || ''));
   if (!/max-age=\d{7,}/.test(res.headers.get('strict-transport-security') || '') && origin.startsWith('https:')) problems.push('HSTS missing or too short');
   if (res.headers.get('x-content-type-options') !== 'nosniff') problems.push('X-Content-Type-Options: nosniff missing');
 
   return { ok: problems.length === 0, problems, checked: Object.keys(local.files).length };
 }
 
+/**
+ * Signed mode: the instance's own manifest is used only if it carries a valid
+ * signature of the release key; the files are then hashed independently.
+ * @returns {Promise<{ ok: boolean, problems: string[], checked: number, version?: string, commit?: string }>}
+ */
+export async function verifySignedInstance(origin, releaseKey, { minVersion = null } = {}, fetchImpl = globalThis.fetch) {
+  const get = fetcher(origin, fetchImpl);
+  let m;
+  let s;
+  try {
+    [m, s] = await Promise.all([get('/build-manifest.json'), get('/build-manifest.sig')]);
+  } catch (e) {
+    return { ok: false, problems: [`cannot download the manifest (${e.message})`], checked: 0 };
+  }
+  if (!m.res.ok) return { ok: false, problems: [`build-manifest.json: HTTP ${m.res.status}`], checked: 0 };
+  if (!s.res.ok) return { ok: false, problems: [`build-manifest.sig: HTTP ${s.res.status} (unsigned build)`], checked: 0 };
+  const sig = await verifyRelease(new Uint8Array(m.body), s.body.toString('utf8'), releaseKey);
+  if (!sig.ok) return { ok: false, problems: [sig.reason], checked: 0 };
+  const r = await verifyInstance(origin, sig.manifest, fetchImpl);
+  if (minVersion && compareVersions(sig.manifest.version, minVersion) < 0) {
+    r.problems.unshift(`downgrade: the instance serves ${sig.manifest.version}, older than ${minVersion}`);
+    r.ok = false;
+  }
+  return { ...r, version: sig.manifest.version, commit: sig.manifest.commit };
+}
+
 // ------------------------------------------------------------------ CLI
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const origin = process.argv[2];
+  const args = process.argv.slice(2);
+  const origin = args.find((a) => /^https?:\/\//.test(a));
   if (!origin) {
-    console.error('usage: node scripts/verify-instance.js <https://instance> [path/to/build-manifest.json]');
+    console.error('usage: node scripts/verify-instance.js <https://instance> [--min-version x.y.z] [--local [build-manifest.json]]');
     process.exit(2);
   }
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const manifestPath = process.argv[3] || path.join(root, 'client/dist/build-manifest.json');
-  const local = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  const r = await verifyInstance(origin, local);
-  if (r.ok) {
-    console.log(`OK: ${origin} serves exactly the ${r.checked} files of the local build (${local.version}${local.commit ? `, ${local.commit.slice(0, 7)}` : ''}); security headers in place.`);
+  const flag = (name) => {
+    const i = args.indexOf(name);
+    return i < 0 ? undefined : (args[i + 1] && !args[i + 1].startsWith('--') && !/^https?:/.test(args[i + 1]) ? args[i + 1] : true);
+  };
+  let r;
+  let what;
+  if (flag('--local')) {
+    const p = flag('--local') === true ? path.join(root, 'client/dist/build-manifest.json') : flag('--local');
+    const local = JSON.parse(fs.readFileSync(p, 'utf8'));
+    r = await verifyInstance(origin, local);
+    what = `the ${r.checked} files of the local build (${local.version}${local.commit ? `, ${local.commit.slice(0, 7)}` : ''})`;
   } else {
-    console.error(`MISMATCH on ${origin}:`);
+    const releaseKey = JSON.parse(fs.readFileSync(path.join(root, 'release-key.json'), 'utf8'));
+    const min = flag('--min-version');
+    r = await verifySignedInstance(origin, releaseKey, { minVersion: typeof min === 'string' ? min : null });
+    what = `the ${r.checked} files of signed release ${r.version}${r.commit ? ` (${r.commit.slice(0, 7)})` : ''}, key ${releaseKey.keyId}`;
+  }
+  if (r.ok) {
+    console.log(`OK: ${origin} serves exactly ${what}; security headers in place.`);
+  } else {
+    console.error(`PROBLEM on ${origin}:`);
     for (const p of r.problems) console.error(`  - ${p}`);
     process.exit(1);
   }

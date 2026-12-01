@@ -312,3 +312,14 @@ input[type="range"] { padding: 0; accent-color: var(--accent); }
 .modal h3 { font-size: 0.98rem; margin: 6px 0 0; }
 @media (max-width: 360px) { .grid2 { grid-template-columns: 1fr; } }
 .list.small > li > .linkbtn { justify-self: start; text-align: left; }
+
+/* Rollback / tampering warning */
+.warn.integrity { margin: 0 16px 12px; border: 1px solid currentColor; }
+.warn.integrity p, .warn.integrity ul { margin: 6px 0; }
+.warn.integrity .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+
+/* Maximum-security mode */
+.tag.bad { color: var(--danger, #c62828); border-color: var(--danger, #c62828); }
+.code.masked { letter-spacing: 0.1em; color: var(--muted); }
+.card.strict.on { border-color: var(--ok); }
+.card.strict h2 .tag { vertical-align: middle; }

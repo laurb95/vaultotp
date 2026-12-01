@@ -25,7 +25,8 @@ async function confirmMaster(ctx) {
 }
 
 async function guard(entry, ctx, unlocked) {
-  if (!entry.data.reprompt || unlocked?.value) return true;
+  // Maximum-security mode: every saved password needs the master password again.
+  if ((!entry.data.reprompt && !ctx?.status?.strict) || unlocked?.value) return true;
   const ok = await confirmMaster(ctx);
   if (ok && unlocked) unlocked.value = true;
   return ok;

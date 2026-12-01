@@ -29,7 +29,10 @@ hash-ul complet nu sunt trimise. Opțiunea este dezactivată implicit.
 | Cheia seifului criptată cu cheia de urgență (doar dacă o creezi; cheia de urgență nu ajunge la noi) | Resetarea parolei master fără pierdere de date | Până o elimini, o înlocuiești sau schimbi parola master |
 | Parolele salvate în managerul de parole (criptate; nu le putem decripta) | Furnizarea serviciului | Cât timp există contul |
 | Adresa IP și ora evenimentelor de securitate (autentificări, passkey-uri adăugate/șterse, schimbări de parolă) | Securitatea contului; le vezi în Setări → Activitate | 30 de zile |
+| Evidența de integritate a seifului (criptată; nu o putem citi) și numărul ei de secvență | Detectarea datelor restaurate sau modificate pe server (protecție la rollback) | Cât timp există contul |
+| Setarea „Securitate maximă” (activă/inactivă) și dacă fiecare passkey este sincronizat în cloud (raportat de dispozitiv) | Aplicarea modului de securitate maximă | Cât timp există contul |
 | Cookie de sesiune (strict necesar) | Menținerea autentificării | Maxim 12 ore; expiră după 15 minute de inactivitate |
+| În browserul tău (stocare locală, nu ajunge la noi): limba, preferințele și cel mai mare număr de secvență al seifului văzut pe acel dispozitiv | Funcționarea aplicației și protecția la rollback | Până ștergi datele site-ului din browser |
 | Jurnale tehnice ale serverului (IP, URL, cod de răspuns) | Securitate, prevenirea abuzului | [DE CONFIRMAT: perioada de rotație a jurnalelor] |
 
 Nu folosim cookie-uri de analiză sau marketing, nu folosim pixeli de urmărire

@@ -1,3 +1,4 @@
+import { withHead } from './helpers/head.js';
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -39,7 +40,7 @@ async function withApp(extraEnv, fn) {
   try { return await fn(a, r); } finally { await a.close(); }
 }
 
-const req = (method, url, { cookie, body, origin = ORIGIN, ip, headers = {} } = {}) =>
+const rawReq = (method, url, { cookie, body, origin = ORIGIN, ip, headers = {} } = {}) =>
   app.inject({
     method,
     url,
@@ -52,6 +53,12 @@ const req = (method, url, { cookie, body, origin = ORIGIN, ip, headers = {} } = 
     },
     payload: body !== undefined ? JSON.stringify(body) : undefined,
   });
+/** Like rawReq, but fills in the vault head for writes that need it (see helpers/head.js). */
+const req = async (method, url, opts = {}) => {
+  const fetchVault = () => rawReq('GET', '/api/vault', { cookie: opts.cookie, ip: opts.ip });
+  const body = opts.noHead ? opts.body : await withHead(method, url, opts.body, fetchVault);
+  return rawReq(method, url, { ...opts, body });
+};
 
 // ------------------------------------------------------------------ config & network
 test('config fails closed', () => {
@@ -310,7 +317,8 @@ test('free tier: entry limit is enforced per user', async () => {
     const token = crypto.randomBytes(32).toString('base64url');
     r.sessions.create(sha256(token), uid, credId);
     const cookie = `__Host-vaultotp=${token}`;
-    const call = (method, url, body) => a.inject({ method, url, headers: { cookie, origin: ORIGIN, ...(body ? { 'content-type': 'application/json' } : {}) }, payload: body ? JSON.stringify(body) : undefined });
+    const raw = (method, url, body) => a.inject({ method, url, headers: { cookie, origin: ORIGIN, ...(body ? { 'content-type': 'application/json' } : {}) }, payload: body ? JSON.stringify(body) : undefined });
+    const call = async (method, url, body) => raw(method, url, await withHead(method, url, body, () => raw('GET', '/api/vault')));
     await call('POST', '/api/vault/init', { kdf: kdf(), wrappedKey: blob() });
     const status = (await call('GET', '/api/status')).json();
     assert.equal(status.entryLimit, 5);
@@ -438,7 +446,8 @@ test('logins and 2FA codes have separate limits; kind is stored and returned', a
     const token = crypto.randomBytes(32).toString('base64url');
     r.sessions.create(sha256(token), uid, credId);
     const cookie = `__Host-vaultotp=${token}`;
-    const call = (method, url, body) => a.inject({ method, url, headers: { cookie, origin: ORIGIN, ...(body ? { 'content-type': 'application/json' } : {}) }, payload: body ? JSON.stringify(body) : undefined });
+    const raw = (method, url, body) => a.inject({ method, url, headers: { cookie, origin: ORIGIN, ...(body ? { 'content-type': 'application/json' } : {}) }, payload: body ? JSON.stringify(body) : undefined });
+    const call = async (method, url, body) => raw(method, url, await withHead(method, url, body, () => raw('GET', '/api/vault')));
     await call('POST', '/api/vault/init', { kdf: kdf(), wrappedKey: blob() });
     const st = (await call('GET', '/api/status')).json();
     assert.equal(st.passwordLimit, 3);
@@ -496,7 +505,7 @@ test('PASSWORD_LIMIT=0 disables the password manager; HIBP_ENABLED=false removes
   assert.match(r.headers['content-security-policy'], /connect-src 'self' https:\/\/api\.pwnedpasswords\.com/);
 });
 
-test('schema v2 databases are migrated to v3 in place, data kept', async () => {
+test('schema v2 databases are migrated to v4 in place, data kept', async () => {
   const fs = await import('node:fs');
   const os = await import('node:os');
   const path = await import('node:path');
@@ -511,9 +520,11 @@ test('schema v2 databases are migrated to v3 in place, data kept', async () => {
     INSERT INTO entries VALUES (1, 'e1', 'v1.x.y', 1, 1, 1);`);
   old.close();
   const repo2 = openDb(p);
-  assert.equal(repo2.meta.get('schema_version'), '3');
+  assert.equal(repo2.meta.get('schema_version'), '4');
   assert.deepEqual(repo2.entries.list(1).map((e) => [e.id, e.kind]), [['e1', 'totp']]);
   assert.equal(repo2.users.get(1).password_limit, null);
+  assert.deepEqual(repo2.users.head(1), { head: null, head_seq: 0 }, 'v4: no head yet (client creates it on first unlock)');
+  assert.equal(repo2.users.get(1).strict, 0);
   repo2.db.close();
   assert.doesNotThrow(() => openDb(p).db.close(), 're-open is idempotent');
 });
@@ -552,4 +563,92 @@ test('editing or deleting items needs a recent passkey verification (stolen-sess
   assert.equal((await req('PUT', `/api/entries/${id}`, { cookie: stale.cookie, body: { blob: blob(), revision: 1 } })).json().error, 'reauth_required');
   assert.equal((await req('DELETE', `/api/entries/${id}`, { cookie: stale.cookie })).json().error, 'reauth_required');
   assert.equal((await req('DELETE', `/api/entries/${id}`, { cookie: fresh.cookie })).statusCode, 200);
+});
+
+// ------------------------------------------------------------------ rollback protection (v4)
+test('rollback protection: every item write needs the vault head and is compare-and-swapped', async () => {
+  const u = login();
+  const H = () => blob(64);
+  const get = async () => (await rawReq('GET', '/api/vault', { cookie: u.cookie })).json();
+  // init without a head is refused; with one, the head is stored and seq = 1
+  assert.equal((await rawReq('POST', '/api/vault/init', { cookie: u.cookie, body: { kdf: kdf(), wrappedKey: blob() } })).json().error, 'bad_head');
+  const h1 = H();
+  assert.equal((await rawReq('POST', '/api/vault/init', { cookie: u.cookie, body: { kdf: kdf(), wrappedKey: blob(), head: h1, headSeq: 0 } })).statusCode, 200);
+  let v = await get();
+  assert.equal(v.head, h1);
+  assert.equal(v.headSeq, 1);
+
+  const id = crypto.randomUUID();
+  const e1 = blob();
+  // missing / malformed head → 400, nothing stored
+  for (const bad of [{}, { head: 'plain', headSeq: 1 }, { head: H(), headSeq: -1 }, { head: H(), headSeq: '1' }, { head: H(), headSeq: 1.5 }]) {
+    assert.equal((await rawReq('POST', '/api/entries', { cookie: u.cookie, body: { id, blob: e1, ...bad } })).json().error, 'bad_head', JSON.stringify(bad));
+  }
+  assert.equal((await get()).entries.length, 0);
+  // stale sequence (another device wrote meanwhile) → 409 head_conflict, nothing stored
+  assert.equal((await rawReq('POST', '/api/entries', { cookie: u.cookie, body: { id, blob: e1, head: H(), headSeq: 0 } })).json().error, 'head_conflict');
+  assert.equal((await get()).entries.length, 0, 'insert rolled back with the failed head swap');
+  const h2 = H();
+  assert.equal((await rawReq('POST', '/api/entries', { cookie: u.cookie, body: { id, blob: e1, head: h2, headSeq: 1 } })).statusCode, 201);
+  v = await get();
+  assert.deepEqual([v.head, v.headSeq, v.entries.length], [h2, 2, 1]);
+
+  // update with a stale head: the item must stay untouched (atomic)
+  assert.equal((await rawReq('PUT', `/api/entries/${id}`, { cookie: u.cookie, body: { blob: blob(), revision: 1, head: H(), headSeq: 1 } })).json().error, 'head_conflict');
+  v = await get();
+  assert.deepEqual([v.entries[0].blob, v.entries[0].revision, v.headSeq], [e1, 1, 2]);
+  assert.equal((await rawReq('PUT', `/api/entries/${id}`, { cookie: u.cookie, body: { blob: blob(), revision: 1, head: H(), headSeq: 2 } })).statusCode, 200);
+
+  // delete with a stale head keeps the item
+  assert.equal((await rawReq('DELETE', `/api/entries/${id}`, { cookie: u.cookie, body: { head: H(), headSeq: 2 } })).json().error, 'head_conflict');
+  assert.equal((await get()).entries.length, 1);
+  assert.equal((await rawReq('DELETE', `/api/entries/${id}`, { cookie: u.cookie, body: { head: H(), headSeq: 3 } })).statusCode, 200);
+  v = await get();
+  assert.deepEqual([v.entries.length, v.headSeq], [0, 4]);
+});
+
+test('rollback protection: key rotation is compare-and-swapped too, and nothing is rewritten on conflict', async () => {
+  const u = login();
+  await initVault(u.cookie);
+  const id = crypto.randomUUID();
+  await req('POST', '/api/entries', { cookie: u.cookie, body: { id, blob: blob() } });
+  const before = (await rawReq('GET', '/api/vault', { cookie: u.cookie })).json();
+  const body = { kdf: kdf(), wrappedKey: blob(), keyVersion: 1, entries: [{ id, blob: blob() }], head: blob(64) };
+  const stale = await rawReq('PUT', '/api/vault/key', { cookie: u.cookie, body: { ...body, headSeq: before.headSeq - 1 } });
+  assert.equal(stale.json().error, 'head_conflict');
+  const mid = (await rawReq('GET', '/api/vault', { cookie: u.cookie })).json();
+  assert.deepEqual([mid.wrappedKey, mid.keyVersion, mid.entries[0].blob, mid.headSeq], [before.wrappedKey, 1, before.entries[0].blob, before.headSeq]);
+  assert.equal((await rawReq('PUT', '/api/vault/key', { cookie: u.cookie, body: { ...body, headSeq: before.headSeq } })).statusCode, 200);
+  const after = (await rawReq('GET', '/api/vault', { cookie: u.cookie })).json();
+  assert.deepEqual([after.head, after.headSeq, after.keyVersion], [body.head, before.headSeq + 1, 2]);
+});
+
+test('rollback protection: resetting the baseline needs recent auth and an initialized vault; heads are per user', async () => {
+  const fresh = login();
+  assert.equal((await rawReq('PUT', '/api/vault/head', { cookie: fresh.cookie, body: { head: blob(64), headSeq: 0 } })).json().error, 'vault_not_initialized');
+  await initVault(fresh.cookie);
+  const stale = login({ authAgoMs: 10 * 60_000, userId: fresh.userId });
+  assert.equal((await rawReq('PUT', '/api/vault/head', { cookie: stale.cookie, body: { head: blob(64), headSeq: 1 } })).json().error, 'reauth_required');
+  const h = blob(64);
+  const r = await rawReq('PUT', '/api/vault/head', { cookie: fresh.cookie, body: { head: h, headSeq: 1 } });
+  assert.deepEqual(r.json(), { ok: true, headSeq: 2 });
+  assert.equal((await rawReq('GET', '/api/events', { cookie: fresh.cookie })).json()[0].type, 'vault_head_reset');
+  // another user's head is untouched and invisible
+  const other = login();
+  await initVault(other.cookie);
+  const ov = (await rawReq('GET', '/api/vault', { cookie: other.cookie })).json();
+  assert.notEqual(ov.head, h);
+  assert.equal(ov.headSeq, 1);
+  assert.equal((await rawReq('GET', '/api/vault', { cookie: fresh.cookie })).json().head, h);
+});
+
+test('a database from a newer version is refused (rollback of the software needs the backup)', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const p = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'v5-')), 'db');
+  const r = openDb(p);
+  r.db.prepare("UPDATE meta SET value = '5' WHERE key = 'schema_version'").run();
+  r.db.close();
+  assert.throws(() => openDb(p), /schema version 5 is not supported/);
 });

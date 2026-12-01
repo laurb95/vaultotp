@@ -35,18 +35,18 @@ export class SoftAuthenticator {
   }
 
   /** navigator.credentials.create() equivalent → RegistrationResponseJSON */
-  register(options, { origin, uv = true, rpId = options.rp.id } = {}) {
+  register(options, { origin, uv = true, rpId = options.rp.id, synced = false } = {}) {
     const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
     const jwk = publicKey.export({ format: 'jwk' });
     const credId = crypto.randomBytes(16);
     const cose = cbor(new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x, 'base64url')], [-3, Buffer.from(jwk.y, 'base64url')]]));
     const len = Buffer.alloc(2); len.writeUInt16BE(credId.length);
     const attested = Buffer.concat([Buffer.alloc(16), len, credId, cose]);
-    const flags = 0x01 | (uv ? 0x04 : 0) | 0x40; // UP | UV | AT
+    const flags = 0x01 | (uv ? 0x04 : 0) | 0x40 | (synced ? 0x18 : 0); // UP | UV | AT (| BE | BS for a synced passkey)
     const authData = this.authData({ rpId, flags, counter: 0, attested });
     const clientData = Buffer.from(JSON.stringify({ type: 'webauthn.create', challenge: options.challenge, origin, crossOrigin: false }));
     const attObj = cbor(new Map([['fmt', 'none'], ['attStmt', new Map()], ['authData', authData]]));
-    this.creds.set(b64u(credId), { key: privateKey, userHandle: options.user.id, counter: 0 });
+    this.creds.set(b64u(credId), { key: privateKey, userHandle: options.user.id, counter: 0, synced });
     return {
       id: b64u(credId), rawId: b64u(credId), type: 'public-key',
       response: { clientDataJSON: b64u(clientData), attestationObject: b64u(attObj), transports: ['internal'] },
@@ -55,12 +55,12 @@ export class SoftAuthenticator {
   }
 
   /** navigator.credentials.get() equivalent → AuthenticationResponseJSON */
-  assert(options, { origin, credId, uv = true, rpId = options.rpId, counter, userHandle, type = 'webauthn.get' } = {}) {
+  assert(options, { origin, credId, uv = true, rpId = options.rpId, counter, userHandle, type = 'webauthn.get', synced = false } = {}) {
     const id = credId ?? [...this.creds.keys()][0];
     const c = this.creds.get(id);
     if (!c) throw new Error('no such credential');
     c.counter = counter ?? c.counter + 1;
-    const authData = this.authData({ rpId, flags: 0x01 | (uv ? 0x04 : 0), counter: c.counter });
+    const authData = this.authData({ rpId, flags: 0x01 | (uv ? 0x04 : 0) | (synced || c.synced ? 0x18 : 0), counter: c.counter });
     const clientData = Buffer.from(JSON.stringify({ type, challenge: options.challenge, origin, crossOrigin: false }));
     const sig = crypto.sign('sha256', Buffer.concat([authData, sha(clientData)]), c.key);
     return {

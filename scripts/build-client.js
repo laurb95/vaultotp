@@ -33,7 +33,7 @@ const files = {};
 const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? walk(path.join(dir, d.name)) : [path.join(dir, d.name)]));
 for (const abs of walk(out).sort()) {
   const f = path.relative(out, abs).split(path.sep).join('/');
-  if (f === 'build-manifest.json') continue;
+  if (f === 'build-manifest.json' || f === 'build-manifest.sig') continue;
   files[f] = `sha256-${crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex')}`;
 }
 fs.writeFileSync(path.join(out, 'build-manifest.json'), `${JSON.stringify({ name: pkg.name, version: pkg.version, commit: process.env.GIT_COMMIT || null, files }, null, 2)}\n`);

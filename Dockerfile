@@ -7,7 +7,18 @@ RUN npm ci
 COPY client ./client
 COPY scripts ./scripts
 COPY server ./server
-RUN npm run build && npm prune --omit=dev
+COPY shared ./shared
+COPY release ./release
+COPY release-key.json ./
+# The commit is part of the build manifest; it must match the release tag's commit
+# for the signature to verify (deploy/update.sh passes it).
+ARG GIT_COMMIT=
+ENV GIT_COMMIT=${GIT_COMMIT}
+RUN npm run build \
+ && if [ -f release/build-manifest.sig ]; then \
+      cp release/build-manifest.sig client/dist/ && node scripts/verify-dist.js client/dist; \
+    else echo "WARNING: unsigned build (no release/build-manifest.sig)"; fi \
+ && npm prune --omit=dev
 
 FROM node:22-bookworm-slim
 ENV NODE_ENV=production

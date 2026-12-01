@@ -10,6 +10,9 @@
 - [Am uitat parola master](#am-uitat-parola-master)
 - [Cheia de urgență](#cheia-de-urgență)
 - [Confirmări cu passkey](#confirmări-cu-passkey)
+- [Avertismentul „datele seifului nu corespund”](#avertismentul-datele-seifului-nu-corespund)
+- [Securitate maximă](#securitate-maximă)
+- [Verificarea că serverul rulează codul oficial](#verificarea-că-serverul-rulează-codul-oficial)
 - [Am pierdut passkey-ul sau telefonul](#am-pierdut-passkey-ul-sau-telefonul)
 - [Codul de recuperare](#codul-de-recuperare)
 - [Deblocarea cu passkey](#deblocarea-cu-passkey)
@@ -135,6 +138,48 @@ de urgență, un cod de recuperare nou, ștergerea contului — cer o verificare
 passkey mai nouă de 5 minute (`REAUTH_WINDOW_SECONDS`). Un cookie de sesiune furat
 nu poate, singur, modifica sau șterge nimic.
 
+
+## Avertismentul „datele seifului nu corespund”
+
+Fiecare element are o versiune ascunsă în datele criptate, iar seiful are o
+evidență criptată a tuturor elementelor și versiunilor lor. Serverul nu le poate
+citi sau falsifica. Fiecare dispozitiv ține minte și cea mai nouă versiune a
+seifului pe care a văzut-o.
+
+Dacă serverul (sau cine îl controlează) returnează o copie veche a seifului,
+restaurează un element șters, înlocuiește o parolă cu valoarea veche sau ascunde un
+element, aplicația afișează un avertisment roșu cu ce a găsit și **blochează orice
+modificare**.
+
+- Nu ai făcut nimic neobișnuit: **nu** accepta. Exportă un backup, blochează seiful
+  și anunță operatorul serverului.
+- Operatorul a anunțat o restaurare din backup (sau ai restaurat tu unul): alege
+  **Acceptă starea curentă** (confirmare cu passkey). Starea curentă de pe server
+  devine noua referință pe acest dispozitiv.
+
+Avertismentul nu înseamnă că datele au fost citite: ele rămân criptate.
+
+## Securitate maximă
+
+Opțional, pe cont: **Setări → Securitate maximă**. Activează-l conectat cu un
+passkey legat de dispozitiv (o cheie de securitate sau un passkey nesincronizat în
+iCloud/Google/un manager de parole) și adaugă întâi încă unul.
+
+| Când este activ | |
+|---|---|
+| Conectare și confirmări | doar passkey-uri legate de dispozitiv; cele sincronizate sunt refuzate de server, iar sesiunile lor sunt închise |
+| Deblocare fără parolă (PRF) | oprită, nu poate fi pornită |
+| Blocare automată | cel mult 1 minut și ori de câte ori părăsești tab-ul |
+| Coduri 2FA | ascunse; o atingere arată codul 10 secunde și îl copiază |
+| Clipboard | golit după 10 secunde |
+| Parole salvate | parola master cerută la fiecare afișare sau copiere |
+
+## Verificarea că serverul rulează codul oficial
+
+Instalează extensia de browser **VaultOTP Verify**
+([extension/README.md](../extension/README.md)). La fiecare vizită verifică că pagina
+este exact o versiune oficială semnată; un ✓ verde pe iconiță înseamnă verificat.
+Dacă apare un avertisment roșu, nu introduce parola master.
 ## Am pierdut passkey-ul sau telefonul
 
 - **Ai alt passkey** (alt dispozitiv, o cheie hardware): te autentifici cu el și

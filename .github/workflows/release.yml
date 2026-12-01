@@ -1,0 +1,61 @@
+# Signed release: runs when a tag vX.Y.Z is pushed.
+# Builds the client deterministically, runs all tests, signs build-manifest.json
+# with the Ed25519 release key (secret MANIFEST_SIGNING_KEY, never printed),
+# attests build provenance (Sigstore) and publishes a GitHub Release with:
+#   build-manifest.json, build-manifest.sig, the client bundle, the browser extension.
+name: Release
+on:
+  push:
+    tags: ['v*.*.*']
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Tag must match package.json version
+        run: |
+          v="$(node -p "require('./package.json').version")"
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != package.json $v"; exit 1; }
+      - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npm run build
+        env:
+          GIT_COMMIT: ${{ github.sha }}
+      - run: npm test
+      - name: End-to-end (Chrome + virtual passkey + extension)
+        run: npm run test:e2e
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+      - name: Rebuild (tests must not leave anything in dist)
+        run: npm run build
+        env:
+          GIT_COMMIT: ${{ github.sha }}
+      - name: Sign the build manifest
+        run: node scripts/sign-manifest.js && node scripts/verify-dist.js client/dist
+        env:
+          MANIFEST_SIGNING_KEY: ${{ secrets.MANIFEST_SIGNING_KEY }}
+      - name: Package
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          mkdir -p out
+          tar -C client/dist -czf "out/vaultotp-client-$v.tar.gz" .
+          cp client/dist/build-manifest.json client/dist/build-manifest.sig release-key.json out/
+          node scripts/build-extension.js
+          (cd extension/dist && zip -qr "../../out/vaultotp-verify-extension-$v.zip" .)
+          (cd out && sha256sum * > SHA256SUMS)
+      - name: Build provenance (Sigstore)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'out/*'
+      - name: Publish GitHub Release
+        run: gh release create "$GITHUB_REF_NAME" out/* --title "VaultOTP $GITHUB_REF_NAME" --notes-file <(node scripts/release-notes.js "${GITHUB_REF_NAME#v}") --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}

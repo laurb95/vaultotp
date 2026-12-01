@@ -1,0 +1,8 @@
+body { font: 14px/1.4 system-ui, sans-serif; width: 320px; margin: 12px; color: #1f2328; }
+h1 { font-size: 15px; margin: 0 0 10px; }
+.status { padding: 10px; border-radius: 8px; background: #f6f8fa; }
+.status.ok { background: #dafbe1; color: #116329; }
+.status.bad { background: #ffebe9; color: #a40e26; font-weight: 600; }
+ul { padding-left: 18px; font: 12px/1.4 ui-monospace, monospace; color: #a40e26; }
+button { margin-top: 10px; font: inherit; padding: 6px 10px; }
+.muted { color: #656d76; font-size: 12px; }

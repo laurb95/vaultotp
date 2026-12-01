@@ -49,14 +49,26 @@ function brand(sub) {
 /** Re-renders the current screen (used after a language change). Each view sets it. */
 let redraw = () => route();
 
+// ------------------------------------------------------------------ maximum-security mode
+// Server-enforced: device-bound passkeys only, no PRF unlock. Client-side here:
+// shorter auto-lock, lock when the tab is hidden, clipboard always cleared after
+// 10 s, 2FA codes hidden until tapped, master password asked before showing or
+// copying any saved password. See docs/design/maximum-security-mode.md.
+const isStrict = () => !!status.strict;
+const STRICT = { autoLockMin: 1, clipboardMs: 10_000, revealMs: 10_000 };
+const autoLockMin = () => (isStrict() ? Math.min(prefs.autoLockMin, STRICT.autoLockMin) : prefs.autoLockMin);
+
 // ------------------------------------------------------------------ auto-lock
 let lastActivity = Date.now();
 ['pointerdown', 'keydown', 'scroll', 'touchstart'].forEach((ev) => addEventListener(ev, () => { lastActivity = Date.now(); }, { passive: true }));
 setInterval(() => {
-  if (V.isUnlocked() && Date.now() - lastActivity > prefs.autoLockMin * 60_000) {
+  if (V.isUnlocked() && Date.now() - lastActivity > autoLockMin() * 60_000) {
     lockNow(t('lock.auto'));
   }
 }, 5000);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && isStrict() && V.isUnlocked()) lockNow(t('lock.hidden'));
+});
 
 let ticker = null;
 function stopTicker() {
@@ -467,8 +479,8 @@ async function copy(text, msg = t('vault.copied')) {
     await navigator.clipboard.writeText(text);
     toast(msg);
     clearTimeout(clipboardTimer);
-    if (prefs.clearClipboard) {
-      clipboardTimer = setTimeout(() => { navigator.clipboard.writeText('').catch(() => {}); }, 30_000);
+    if (prefs.clearClipboard || isStrict()) {
+      clipboardTimer = setTimeout(() => { navigator.clipboard.writeText('').catch(() => {}); }, isStrict() ? STRICT.clipboardMs : 30_000);
     }
   } catch {
     toast(t('err.clipboard'), 'error');
@@ -486,6 +498,27 @@ function ring() {
 }
 
 const pmEnabled = () => status.passwordLimit > 0;
+
+/**
+ * Rollback / tampering warning (docs/design/rollback-protection.md). While shown,
+ * every write is refused client-side; the user can export a backup, lock, or
+ * explicitly accept the current server state as the new baseline.
+ */
+function integrityBanner() {
+  const ig = V.state.integrity;
+  if (ig.ok) return null;
+  const lines = ig.problems.map((p) => h('li', {}, t(`integrity.${p.type}`, { n: p.ids?.length ?? 0 })));
+  return h('div', { class: 'warn integrity', role: 'alert' },
+    h('strong', {}, t('integrity.title')),
+    h('p', {}, t('integrity.text')),
+    h('ul', {}, ...lines),
+    h('div', { class: 'row' },
+      h('button', { type: 'button', class: 'ghost small', onclick: () => openHelp('rollback') }, t('integrity.learn')),
+      h('button', { type: 'button', class: 'danger small', onclick: async () => {
+        if (!(await confirmModal(t('integrity.acceptTitle'), t('integrity.acceptText'), { danger: true, ok: t('integrity.accept') }))) return;
+        try { await V.acceptCurrentState(); toast(t('integrity.accepted')); viewVault(); } catch (err) { report(err); }
+      } }, t('integrity.accept'))));
+}
 
 function viewVault() {
   redraw = viewVault;
@@ -560,6 +593,11 @@ function viewVault() {
       }
       const codeEl = h('button', { class: 'code', type: 'button', 'aria-label': t('vault.copyFor', { name: `${e.data.issuer} ${e.data.label}`.trim() }) }, '··· ···');
       codeEl.addEventListener('click', () => {
+        if (isStrict()) {
+          // Codes stay hidden on screen; a tap shows the current one briefly and copies it.
+          codeEl.dataset.until = String(Date.now() + STRICT.revealMs);
+          codeEl.textContent = fmtCode(codeEl.dataset.raw || '');
+        }
         copy(codeEl.dataset.raw || '');
         codeEl.classList.remove('flash');
         void codeEl.offsetWidth; // restart animation
@@ -591,8 +629,12 @@ function viewVault() {
         c.counter = ctr;
         const code = await hotp(e.hmacKey, ctr, digits);
         c.codeEl.dataset.raw = code;
-        c.codeEl.textContent = fmtCode(code);
+        c.codeEl.dataset.until = '0';
       }
+      const shown = !isStrict() || Number(c.codeEl.dataset.until || 0) > now;
+      const text = shown ? fmtCode(c.codeEl.dataset.raw) : '••• •••';
+      if (c.codeEl.textContent !== text) c.codeEl.textContent = text;
+      c.codeEl.classList.toggle('masked', !shown);
       c.ring.style.strokeDashoffset = String((RING_C * (1 - left / period)).toFixed(2));
       c.secEl.textContent = String(left);
       const expiring = left <= 5;
@@ -604,7 +646,7 @@ function viewVault() {
   search.addEventListener('input', render);
   stopTicker();
   ticker = setInterval(() => { if (V.isUnlocked()) tick(); }, 1000);
-  mount(h('div', { class: 'vault' }, header, tabs, list, fab));
+  mount(h('div', { class: 'vault' }, header, integrityBanner(), tabs, list, fab));
   render();
 }
 
@@ -737,6 +779,27 @@ function editDialog(entry) {
   ));
 }
 
+// ------------------------------------------------------------------ maximum security
+function strictSection() {
+  const on = isStrict();
+  const toggle = async () => {
+    if (!on && !(await confirmModal(t('strict.enableTitle'), t('strict.enableText'), { ok: t('strict.enable') }))) return;
+    if (on && !(await confirmModal(t('strict.disableTitle'), t('strict.disableText'), { danger: true, ok: t('strict.disable') }))) return;
+    try {
+      const r = await V.withReauth(() => post('/api/account/strict', { enabled: !on }));
+      status.strict = r.strict;
+      toast(r.strict ? t('strict.enabled') : t('strict.disabled'));
+      viewSettings();
+    } catch (e) { report(e); }
+  };
+  return h('section', { class: `card stack strict${on ? ' on' : ''}` },
+    h('h2', {}, t('strict.title'), on ? h('span', { class: 'tag ok' }, t('strict.active')) : null),
+    h('p', { class: 'muted small' }, t('strict.intro')),
+    h('ul', { class: 'small' }, ...['r1', 'r2', 'r3', 'r4', 'r5', 'r6'].map((k) => h('li', {}, t(`strict.${k}`)))),
+    h('div', { class: 'row' }, h('button', { type: 'button', class: on ? 'ghost' : 'primary', onclick: toggle }, on ? t('strict.disable') : t('strict.enable')),
+      h('button', { type: 'button', class: 'ghost small', onclick: () => openHelp('max-security', viewSettings) }, t('integrity.learn'))));
+}
+
 // ------------------------------------------------------------------ view: settings
 async function viewSettings() {
   stopTicker();
@@ -751,11 +814,13 @@ async function viewSettings() {
         h('div', {},
           h('strong', {}, c.name), c.current ? h('span', { class: 'tag' }, t('set.current')) : null,
           c.backedUp ? h('span', { class: 'tag' }, t('set.synced')) : null,
+          c.deviceBound ? h('span', { class: 'tag ok' }, t('strict.deviceBound')) : null,
+          isStrict() && !c.deviceBound ? h('span', { class: 'tag bad' }, t('strict.blockedTag')) : null,
           c.prf ? h('span', { class: 'tag ok' }, t('set.prfTag')) : null,
           h('br'), h('small', { class: 'muted' }, t('set.created', { date: fmtDate(c.createdAt), used: fmtDate(c.lastUsedAt) })),
         ),
         h('div', { class: 'row' },
-          c.current && !c.prf ? h('button', { type: 'button', class: 'ghost small', onclick: enablePrf }, t('set.enablePrf')) : null,
+          c.current && !c.prf && !isStrict() ? h('button', { type: 'button', class: 'ghost small', onclick: enablePrf }, t('set.enablePrf')) : null,
           c.prf ? h('button', { type: 'button', class: 'ghost small', onclick: async () => {
             try { await del(`/api/credentials/${encodeURIComponent(c.id)}/prf`); toast(t('set.prfDisabled')); loadPasskeys(); } catch (e) { report(e); }
           } }, t('set.disablePrf')) : null,
@@ -933,6 +998,7 @@ async function viewSettings() {
       h('p', { class: 'muted small' }, status.registration === 'token' ? t('set.pkHintPrivate') : t('set.pkHint'))),
     h('section', { class: 'card stack' }, h('h2', {}, t('set.masterPw')), pwForm),
     emergencySection,
+    strictSection(),
     h('section', { class: 'card stack' }, h('h2', {}, t('set.backup')),
       h('p', { class: 'muted small' }, t('set.backupHint')),
       h('div', { class: 'row wrap' },
@@ -950,7 +1016,7 @@ async function viewSettings() {
       )),
     h('section', { class: 'card stack' }, h('h2', {}, t('set.preferences')),
       h('label', { class: 'setting' }, h('span', {}, t('common.language')), langSel),
-      h('label', { class: 'setting' }, h('span', {}, t('set.autoLock')), autoLock),
+      h('label', { class: 'setting' }, h('span', {}, t('set.autoLock'), isStrict() ? h('small', { class: 'muted' }, ` · ${t('strict.autoLockCapped')}`) : null), autoLock),
       h('label', { class: 'setting' }, h('span', {}, t('set.clearClip')), clearClip),
       status.hibp && pmEnabled() ? h('label', { class: 'setting' }, h('span', {}, t('set.hibp'), h('br'), h('small', { class: 'muted' }, t('set.hibpHint'))), hibpBox) : null),
     h('section', { class: 'card stack' }, h('h2', {}, t('set.account')),

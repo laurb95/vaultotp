@@ -6,12 +6,15 @@ import { importHmacKey, normalizeEntry } from './totp.js';
 import { get, post, put, del, ApiError } from './api.js';
 import * as webauthn from './webauthn.js';
 import { normalizeLogin, applyLoginEdit, loginKey } from './logins.js';
+import { newHead, nextHead, isHead, checkIntegrity, readHighWater, writeHighWater, hadHead, rememberHead } from './integrity.js';
 
 export const state = {
   vault: null, // { kdf, wrappedKey, keyVersion }
   vaultKey: null, // CryptoKey | null
   entries: [], // 2FA codes: { id, revision, data, hmacKey, error }
   logins: [], // password manager: { id, revision, data, error }
+  head: null, // decrypted vault head { v, vaultId, seq, items }
+  integrity: { ok: true, problems: [] },
 };
 
 export const isUnlocked = () => !!state.vaultKey;
@@ -21,6 +24,8 @@ export function lock() {
   state.entries = [];
   state.logins = [];
   state.vault = null;
+  state.head = null;
+  state.integrity = { ok: true, problems: [] };
 }
 
 async function loadEntries(list) {
@@ -34,18 +39,114 @@ async function loadEntries(list) {
       // The plaintext `kind` column is only used by the server for limits; the
       // authenticated (encrypted) type is what counts. A mismatch = tampering.
       if ((raw.type || 'totp') !== kind) throw new Error('kind mismatch');
+      const ver = Number.isInteger(raw._v) && raw._v >= 0 ? raw._v : 0;
       if (kind === 'login') {
-        target.push({ id: e.id, revision: e.revision, data: normalizeLogin(raw) });
+        target.push({ id: e.id, revision: e.revision, ver, data: normalizeLogin(raw) });
       } else {
         const data = normalizeEntry(raw);
-        target.push({ id: e.id, revision: e.revision, data, hmacKey: await importHmacKey(data.secret, data.algorithm) });
+        target.push({ id: e.id, revision: e.revision, ver, data, hmacKey: await importHmacKey(data.secret, data.algorithm) });
       }
     } catch {
-      target.push({ id: e.id, revision: e.revision, data: null, hmacKey: null, error: true });
+      target.push({ id: e.id, revision: e.revision, ver: 0, data: null, hmacKey: null, error: true });
     }
   }
   state.entries = totps;
   state.logins = logins;
+}
+
+const allEntries = () => [...state.entries, ...state.logins];
+const headFromEntries = (base, entries) => ({ ...base, items: Object.fromEntries(entries.map((e) => [e.id, e.ver])) });
+
+/**
+ * After decrypting the entries: verify them against the encrypted vault head and
+ * this device's high-water mark. Vaults created before v4 get a head now (trust on
+ * first use). A failed check blocks writes until the user decides (see UI).
+ */
+async function verifyVault(v) {
+  const marker = await C.vaultMarkerId(state.vaultKey);
+  if (!v.head && hadHead(marker)) {
+    // This device already saw this vault with an integrity head: the server is
+    // hiding it (or serving a pre-2.0 backup). Never re-baseline silently.
+    state.head = null;
+    state.integrity = { ok: false, problems: [{ type: 'head-missing' }] };
+    return;
+  }
+  if (!v.head) {
+    const created = nextHead(headFromEntries(newHead(), allEntries()));
+    const blob = await C.encryptHead(state.vaultKey, created);
+    await withReauth(() => put('/api/vault/head', { head: blob, headSeq: v.headSeq }));
+    state.head = created;
+    state.integrity = { ok: true, problems: [] };
+    writeHighWater(created.vaultId, created.seq);
+    rememberHead(marker);
+    return;
+  }
+  let head;
+  try {
+    head = await C.decryptHead(state.vaultKey, v.head);
+  } catch {
+    head = null;
+  }
+  if (!head || !isHead(head)) {
+    state.head = null;
+    state.integrity = { ok: false, problems: [{ type: 'head-invalid' }] };
+    return;
+  }
+  state.head = head;
+  state.integrity = checkIntegrity(head, allEntries().map((e) => ({ id: e.id, ver: e.ver })), { serverSeq: v.headSeq, localSeq: readHighWater(head.vaultId) });
+  if (state.integrity.ok) {
+    writeHighWater(head.vaultId, head.seq);
+    rememberHead(marker);
+  }
+}
+
+function assertWritable() {
+  if (!state.integrity.ok) throw new I18nError('integrity.blocked');
+  if (!state.head) throw new I18nError('integrity.blocked');
+}
+
+/** Re-fetches and re-verifies after another device changed the vault. */
+async function refresh() {
+  const v = await fetchVault();
+  await loadEntries(v.entries);
+  await verifyVault(v);
+}
+
+/**
+ * Applies `change` to the head and sends it with the item request (atomic on the
+ * server). On a head conflict (another device wrote first) the state is reloaded;
+ * additions are retried once, edits/deletes ask the user to reopen.
+ */
+async function writeWithHead(change, send, { retry = false } = {}) {
+  for (let attempt = 0; ; attempt++) {
+    assertWritable();
+    const next = nextHead(state.head, change);
+    const head = await C.encryptHead(state.vaultKey, next);
+    try {
+      const r = await send({ head, headSeq: state.head.seq });
+      state.head = next;
+      writeHighWater(next.vaultId, next.seq);
+      return r;
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.code !== 'head_conflict' || attempt > 0) throw e;
+      await refresh();
+      if (!retry) throw new ApiError(409, 'conflict');
+    }
+  }
+}
+
+/** The user saw an integrity warning and accepts the server's current state as the truth. */
+export async function acceptCurrentState() {
+  const v = await fetchVault();
+  await loadEntries(v.entries);
+  const base = state.head && isHead(state.head) ? state.head : newHead();
+  const accepted = nextHead({ ...headFromEntries(base, allEntries()), seq: v.headSeq });
+  const blob = await C.encryptHead(state.vaultKey, accepted);
+  await withReauth(() => put('/api/vault/head', { head: blob, headSeq: v.headSeq }));
+  state.head = accepted;
+  state.integrity = { ok: true, problems: [] };
+  writeHighWater(accepted.vaultId, accepted.seq, { force: true });
+  rememberHead(await C.vaultMarkerId(state.vaultKey));
 }
 
 /** Re-prompt: checks the master password without changing any state. */
@@ -82,6 +183,7 @@ export async function unlockWithPassword(password) {
     raw.fill(0);
   }
   await loadEntries(v.entries);
+  await verifyVault(v);
 }
 
 export async function unlockWithPrf(prf, prfWrappedKey) {
@@ -95,6 +197,7 @@ export async function unlockWithPrf(prf, prfWrappedKey) {
     raw.fill(0);
   }
   await loadEntries(v.entries);
+  await verifyVault(v);
 }
 
 /** Runs fn; if the server wants a fresh user verification, does a passkey assertion and retries once. */
@@ -129,9 +232,16 @@ export async function initVault(password) {
   const raw = C.newVaultKeyBytes();
   try {
     const wrappedKey = await C.wrapVaultKey(kek, raw);
-    await withReauth(() => post('/api/vault/init', { kdf, wrappedKey }));
-    state.vaultKey = await C.importVaultKey(raw);
+    const key = await C.importVaultKey(raw);
+    const head = nextHead(newHead());
+    const headBlob = await C.encryptHead(key, head);
+    await withReauth(() => post('/api/vault/init', { kdf, wrappedKey, head: headBlob, headSeq: 0 }));
+    state.vaultKey = key;
     state.vault = { kdf, wrappedKey, keyVersion: 1 };
+    state.head = head;
+    state.integrity = { ok: true, problems: [] };
+    writeHighWater(head.vaultId, head.seq);
+    rememberHead(await C.vaultMarkerId(key));
     state.entries = [];
   } finally {
     raw.fill(0);
@@ -160,23 +270,25 @@ export async function addEntry(data) {
   const clean = normalizeEntry(data);
   if (state.entries.some((e) => e.data && sameSecret(e.data, clean))) return { duplicate: true };
   const id = crypto.randomUUID();
-  const blob = await C.encryptEntry(state.vaultKey, id, clean);
-  await post('/api/entries', { id, blob, kind: 'totp' });
-  state.entries.push({ id, revision: 1, data: clean, hmacKey: await importHmacKey(clean.secret, clean.algorithm) });
+  const blob = await C.encryptEntry(state.vaultKey, id, { ...clean, _v: 1 });
+  await writeWithHead({ set: { [id]: 1 } }, (h) => post('/api/entries', { id, blob, kind: 'totp', ...h }), { retry: true });
+  state.entries.push({ id, revision: 1, ver: 1, data: clean, hmacKey: await importHmacKey(clean.secret, clean.algorithm) });
   return { id };
 }
 
 export async function updateEntry(entry, data) {
   const clean = normalizeEntry(data);
-  const blob = await C.encryptEntry(state.vaultKey, entry.id, clean);
-  const r = await withReauth(() => put(`/api/entries/${entry.id}`, { blob, revision: entry.revision }));
+  const ver = entry.ver + 1;
+  const blob = await C.encryptEntry(state.vaultKey, entry.id, { ...clean, _v: ver });
+  const r = await withReauth(() => writeWithHead({ set: { [entry.id]: ver } }, (h) => put(`/api/entries/${entry.id}`, { blob, revision: entry.revision, ...h })));
   entry.revision = r.revision;
+  entry.ver = ver;
   entry.data = clean;
   entry.hmacKey = await importHmacKey(clean.secret, clean.algorithm);
 }
 
 export async function deleteEntry(entry) {
-  await withReauth(() => del(`/api/entries/${entry.id}`));
+  await withReauth(() => writeWithHead({ remove: [entry.id] }, (h) => del(`/api/entries/${entry.id}`, h)));
   state.entries = state.entries.filter((e) => e !== entry);
   state.logins = state.logins.filter((e) => e !== entry);
 }
@@ -187,18 +299,20 @@ export async function addLogin(data) {
   const key = loginKey(clean);
   if (state.logins.some((e) => e.data && loginKey(e.data) === key)) return { duplicate: true };
   const id = crypto.randomUUID();
-  const blob = await C.encryptEntry(state.vaultKey, id, clean);
-  await post('/api/entries', { id, blob, kind: 'login' });
-  const entry = { id, revision: 1, data: clean };
+  const blob = await C.encryptEntry(state.vaultKey, id, { ...clean, _v: 1 });
+  await writeWithHead({ set: { [id]: 1 } }, (h) => post('/api/entries', { id, blob, kind: 'login', ...h }), { retry: true });
+  const entry = { id, revision: 1, ver: 1, data: clean };
   state.logins.push(entry);
   return { id, entry };
 }
 
 export async function updateLogin(entry, changes) {
   const next = applyLoginEdit(entry.data, changes);
-  const blob = await C.encryptEntry(state.vaultKey, entry.id, next);
-  const r = await withReauth(() => put(`/api/entries/${entry.id}`, { blob, revision: entry.revision }));
+  const ver = entry.ver + 1;
+  const blob = await C.encryptEntry(state.vaultKey, entry.id, { ...next, _v: ver });
+  const r = await withReauth(() => writeWithHead({ set: { [entry.id]: ver } }, (h) => put(`/api/entries/${entry.id}`, { blob, revision: entry.revision, ...h })));
   entry.revision = r.revision;
+  entry.ver = ver;
   entry.data = next;
 }
 
@@ -215,6 +329,20 @@ async function rotate(oldKey, newPassword, { emergencyBytes = null, reason } = {
   const v = await get('/api/vault');
   const plain = [];
   for (const e of v.entries) plain.push({ id: e.id, data: await C.decryptEntry(oldKey, e.id, e.blob) });
+  // Never rotate (and thereby "bless") a state that fails the integrity check.
+  if (!state.integrity.ok) throw new I18nError('integrity.blocked');
+  if (!v.head && hadHead(await C.vaultMarkerId(oldKey))) throw new I18nError('integrity.blocked');
+  let head = null;
+  try { head = v.head ? await C.decryptHead(oldKey, v.head) : null; } catch { head = null; }
+  if (v.head && !isHead(head)) throw new I18nError('integrity.blocked');
+  const vers = plain.map((p) => ({ id: p.id, ver: Number.isInteger(p.data._v) ? p.data._v : 0 }));
+  if (head) {
+    const chk = checkIntegrity(head, vers, { serverSeq: v.headSeq, localSeq: readHighWater(head.vaultId) });
+    if (!chk.ok) throw new I18nError('integrity.blocked');
+  } else {
+    head = { ...newHead(), items: Object.fromEntries(vers.map((x) => [x.id, x.ver])) };
+  }
+  const nextHeadObj = nextHead({ ...head, seq: v.headSeq });
   const kdf = C.newKdfParams();
   const kek = await C.kekFromPassword(newPassword, kdf);
   const raw = C.newVaultKeyBytes();
@@ -224,10 +352,14 @@ async function rotate(oldKey, newPassword, { emergencyBytes = null, reason } = {
     const emergencyWrapped = emergencyBytes ? await C.wrapVaultKeyEmergency(await C.kekFromEmergency(emergencyBytes), raw) : undefined;
     const entries = [];
     for (const p of plain) entries.push({ id: p.id, blob: await C.encryptEntry(newKey, p.id, p.data) });
-    const r = await withReauth(() => put('/api/vault/key', { kdf, wrappedKey, keyVersion: v.keyVersion, entries, emergencyWrapped, reason }));
+    const headBlob = await C.encryptHead(newKey, nextHeadObj);
+    const r = await withReauth(() => put('/api/vault/key', { kdf, wrappedKey, keyVersion: v.keyVersion, entries, emergencyWrapped, reason, head: headBlob, headSeq: v.headSeq }));
     state.vaultKey = newKey;
     state.vault = { kdf, wrappedKey, keyVersion: r.keyVersion, emergency: !!emergencyWrapped };
-    await loadEntries((await get('/api/vault')).entries);
+    writeHighWater(nextHeadObj.vaultId, nextHeadObj.seq);
+    const fresh = await fetchVault();
+    await loadEntries(fresh.entries);
+    await verifyVault(fresh);
   } finally {
     raw.fill(0);
   }

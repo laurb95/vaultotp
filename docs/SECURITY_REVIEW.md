@@ -35,6 +35,9 @@ Run them: `npm test && npm run test:e2e` (CI runs both on every push).
 | 10 | Medium | A stolen session cookie could overwrite or delete items without a fresh passkey verification | **Fixed**: `PUT`/`DELETE /api/entries/:id` require a passkey verification ≤ 5 min (client re-verifies transparently) |
 | 11 | Medium (availability) | A forgotten master password meant permanent data loss | **Mitigated**: optional emergency key (256-bit, checksummed, rotated on use) wrapping the vault key; reset re-encrypts everything under a new key |
 | 12 | Medium | No practical way for a user to detect a server serving modified JavaScript | **Mitigated**: `npm run verify-instance <url>` hashes every served file itself against a local build of the public source and checks the CSP |
+| 13 | Medium | A malicious server/DB could replay old item ciphertexts, restore deleted items, hide items or roll the whole vault back; every replayed item decrypted correctly | **Fixed (2.0.0)**: encrypted vault head with per-item versions and a monotonic sequence, server compare-and-swap, per-device high-water mark, writes blocked on mismatch ([design](design/rollback-protection.md)); 6 DB-level attacks in `e2e/run.js` (incl. a stripped head) |
+| 14 | Medium | Code verification was manual and needed a local build | **Fixed (2.0.0)**: Ed25519-signed releases, Docker build verification, VaultOTP Verify extension checking every page load; 8 attacks through a malicious proxy in `e2e/extension.js` ([design](design/code-verification.md)) |
+| 15 | Low | Synced passkeys make the cloud account (iCloud/Google) part of the trust base; PRF unlock skips the master password | **Mitigated (2.0.0)**: optional maximum-security mode, server-enforced device-bound passkeys and no PRF ([design](design/maximum-security-mode.md)) |
 
 ## What was tested (all attacks fail)
 
@@ -97,19 +100,22 @@ they cannot be removed completely, and what limits them.
 |---|---|---|
 | Stolen session deletes or overwrites data | **Closed** (finding 10) | Every destructive action needs a fresh passkey verification. |
 | Forgotten master password = data loss | **Mitigated** (finding 11) | With an emergency key: no loss. Without one: still permanent — that is what makes the vault unreadable to the server. Users are warned at vault creation and in Settings. |
-| A malicious **server operator** serves modified JavaScript | **Mitigated** (finding 12) | Inherent to every web vault (Bitwarden web included): the browser runs whatever the server sends. Detectable with `verify-instance`; fully removable only by a signed native/extension client (not in scope). |
+| A malicious **server operator** serves modified JavaScript | **Mitigated, detected** (findings 12, 14) | Releases are signed (Ed25519) and the Docker build refuses unsigned or different code. The **VaultOTP Verify** extension checks every page load (signature, every executed script, CSP, downgrade) and blocks the page with a warning; `verify-instance` checks on demand. What remains: users without the extension, and code that acts in the fraction of a second before the warning (the master password is typed later). Prevention would need a native client. |
 | **Malware** on an unlocked device | Inherent | Any app that shows secrets can be read by malware on the same device. Auto-lock (default 5 min), clipboard clearing, per-item re-prompt and passkey confirmations limit exposure. |
-| Whoever controls the **database** rolls an item back to an older ciphertext | Low | Needs server/DB control, which already allows the (worse) attack above. A signed vault index would detect it; planned. |
+| Whoever controls the **database** rolls data back | **Closed for known devices** (finding 13) | Encrypted vault head + per-item versions + per-device high-water mark detect replayed, restored, hidden and rolled-back data, and block writes. Remains: a whole-vault rollback shown to a device that never saw the newer state (it still detects inconsistencies within that state). |
+| Compromised **cloud account** (iCloud/Google) syncs the passkey to an attacker | **Optional mitigation** (finding 15) | Maximum-security mode accepts only device-bound passkeys and disables PRF unlock. Off by default, because it removes synced passkeys. The master password is still needed to decrypt in every mode. |
 | **Brute force of the master password** after a database theft | Low | Only feasible for weak passwords; new master passwords must reach zxcvbn score 4 (≥ 10¹⁰ guesses) and each guess costs a 64 MiB Argon2id derivation. |
 | **Emergency key / recovery code theft** | Low | Each alone is not enough: the emergency key also needs account sign-in; the recovery code cannot decrypt. Both are shown once and rotated on use. |
-| Passkeys use **attestation "none"** | Accepted | Needed for synced passkeys (iCloud, Google). Any passkey still requires user verification. |
+| Passkeys use **attestation "none"** | Accepted | Needed for synced passkeys (iCloud, Google). Any passkey still requires user verification. The device-bound flag used by maximum-security mode is reported by the authenticator itself. |
+| **Release signing key** theft | Low | Lives only in a write-only GitHub Actions secret; never printed. A stolen key alone does not change any server; rotation procedure in docs/UPDATING.md. |
 | **Enrollment links** in container logs (private mode) | Low | Single use, 15–30 min validity, only for the server administrator. |
 | Third-party service (**HIBP**) | Opt-in | Off by default; only a 5-character hash prefix is sent; can be disabled for the whole instance. |
 | Infrastructure misconfiguration (TLS, firewall, VPN) | To verify on the server | Not testable in the review environment — see the checklist below. |
 
 ## Before going live: infrastructure checklist
 
-- [ ] `npm run verify-instance -- https://<instance>` passes against the deployed tag
+- [ ] Deployed with `deploy/update.sh` from a signed release; `npm run verify-instance -- https://<instance>` passes
+- [ ] GitHub secret `MANIFEST_SIGNING_KEY` set and matching `release-key.json` (the Release workflow checks it)
 - [ ] [SSL Labs](https://www.ssllabs.com/ssltest/) grade A or better (public instance)
 - [ ] From outside the VPN: `nmap -p- <server>` shows only the expected ports (SSH, WireGuard; 443 only for the public instance)
 - [ ] Private instance: the app is unreachable without the VPN (connection refused / 403)

@@ -11,7 +11,7 @@ const b = (s) => h('strong', {}, s);
 const note = (...c) => h('p', { class: 'warn' }, ...c);
 
 const CONTENT = {
-  ro: ({ entryLimit, freeTier, privateMode, passwordLimit }) => [
+  ro: ({ entryLimit, freeTier, privateMode, passwordLimit, version, source }) => [
     {
       id: 'basics',
       title: 'Cum funcționează, pe scurt',
@@ -152,6 +152,34 @@ const CONTENT = {
       ],
     },
     {
+      id: 'max-security',
+      title: 'Securitate maximă',
+      body: [
+        p('Un mod opțional (Setări → Securitate maximă) pentru conturile care au nevoie de cea mai mare protecție.'),
+        ul(
+          [b('Doar passkey-uri legate de dispozitiv'), ': chei de securitate (YubiKey etc.) sau passkey-uri care nu sunt sincronizate în iCloud, Google sau un manager de parole. Serverul refuză orice passkey sincronizat, la conectare și la confirmări.'],
+          [b('Fără deblocare fără parolă'), ' (PRF): parola master e cerută la fiecare deblocare.'],
+          [b('Blocare rapidă'), ': după 1 minut de inactivitate și imediat ce părăsești tab-ul.'],
+          [b('Coduri ascunse'), ': codurile 2FA apar doar 10 secunde după ce le atingi; clipboard-ul se golește după 10 secunde.'],
+          [b('Parola master la fiecare parolă'), ' afișată sau copiată din manager.'],
+        ),
+        note('Înainte să-l activezi, adaugă cel puțin două passkey-uri legate de dispozitiv (de exemplu două chei de securitate) și păstrează codul de recuperare. Activarea se face conectat cu un astfel de passkey.'),
+      ],
+    },
+    {
+      id: 'rollback',
+      title: 'Avertismentul „datele seifului nu corespund”',
+      body: [
+        p('Fiecare element are un număr de versiune ascuns în datele criptate, iar seiful are o evidență criptată a tuturor elementelor și versiunilor lor. Serverul nu le poate citi sau falsifica. Fiecare dispozitiv ține minte și cea mai nouă versiune a seifului pe care a văzut-o.'),
+        p('Dacă serverul (sau cineva care l-a compromis) returnează o copie veche a seifului, restaurează un element șters, înlocuiește o parolă cu varianta veche sau ascunde un element, aplicația observă și afișează avertismentul. Modificările sunt blocate până decizi.'),
+        ul(
+          [b('Nu ai făcut nimic neobișnuit?'), ' Nu accepta. Exportă un backup, blochează seiful și anunță operatorul serverului.'],
+          [b('Operatorul a restaurat un backup'), ' sau ai restaurat tu unul? Atunci e normal: apasă „Acceptă starea curentă” (cere confirmare cu passkey).'],
+        ),
+        note('Avertismentul nu înseamnă că cineva ți-a citit datele: ele rămân criptate. Înseamnă că poate primești o versiune veche a lor.'),
+      ],
+    },
+    {
       id: 'backup',
       title: 'Backup și import',
       body: [
@@ -172,6 +200,15 @@ const CONTENT = {
       ],
     },
     {
+      id: 'updates',
+      title: 'Versiune, actualizări și verificarea codului',
+      body: [
+        p('Acest server rulează VaultOTP ', b(version ? `v${version}` : '?'), '. Versiunile oficiale sunt publicate, semnate, pe ', source ? h('a', { href: `${source}/releases`, target: '_blank', rel: 'noopener noreferrer' }, 'GitHub') : 'GitHub', '; ce s-a schimbat găsești în CHANGELOG.'),
+        p('Extensia de browser ', b('VaultOTP Verify'), ' verifică la fiecare vizită că pagina este exact o versiune oficială semnată și te avertizează înainte să introduci parola master dacă nu este.'),
+        privateMode ? p('Administrator: actualizarea se face de pe server cu ', h('code', {}, 'deploy/update.sh latest private'), ' (backup automat, build verificat față de semnătură, verificare live). Detalii în docs/UPDATING.ro.md.') : null,
+      ],
+    },
+    {
       id: 'tips',
       title: 'Recomandări',
       body: [
@@ -186,7 +223,7 @@ const CONTENT = {
     },
   ],
 
-  en: ({ entryLimit, freeTier, privateMode, passwordLimit }) => [
+  en: ({ entryLimit, freeTier, privateMode, passwordLimit, version, source }) => [
     {
       id: 'basics',
       title: 'How it works, in short',
@@ -327,6 +364,34 @@ const CONTENT = {
       ],
     },
     {
+      id: 'max-security',
+      title: 'Maximum security',
+      body: [
+        p('An optional mode (Settings → Maximum security) for accounts that need the highest protection.'),
+        ul(
+          [b('Device-bound passkeys only'), ': security keys (YubiKey etc.) or passkeys not synced to iCloud, Google or a password manager. The server refuses every synced passkey, for sign-in and for confirmations.'],
+          [b('No unlock without password'), ' (PRF): the master password is required on every unlock.'],
+          [b('Fast locking'), ': after 1 minute of inactivity and as soon as you leave the tab.'],
+          [b('Hidden codes'), ': 2FA codes appear for 10 seconds after you tap them; the clipboard is cleared after 10 seconds.'],
+          [b('Master password for every password'), ' shown or copied from the manager.'],
+        ),
+        note('Before turning it on, add at least two device-bound passkeys (for example two security keys) and keep your recovery code. You turn it on while signed in with such a passkey.'),
+      ],
+    },
+    {
+      id: 'rollback',
+      title: 'The "vault data does not match" warning',
+      body: [
+        p('Every item carries a hidden version number inside its encrypted data, and the vault has an encrypted record of all items and their versions. The server can neither read nor forge them. Each device also remembers the newest vault version it has seen.'),
+        p('If the server (or someone who compromised it) returns an old copy of the vault, restores a deleted item, swaps a password for its old value or hides an item, the app notices and shows the warning. Changes are blocked until you decide.'),
+        ul(
+          [b('You did nothing unusual?'), ' Do not accept. Export a backup, lock the vault and tell the server operator.'],
+          [b('The operator restored a backup'), ', or you restored one? Then it is expected: press "Accept the current state" (asks for a passkey confirmation).'],
+        ),
+        note('The warning does not mean someone read your data: it stays encrypted. It means you may be getting an old version of it.'),
+      ],
+    },
+    {
       id: 'backup',
       title: 'Backup and import',
       body: [
@@ -344,6 +409,15 @@ const CONTENT = {
       body: [
         p(`The free account includes ${entryLimit} 2FA codes. Delete a code you no longer use to make room for another.`),
         p('For unlimited codes, VaultOTP is open-source and you can host it on your own server.'),
+      ],
+    },
+    {
+      id: 'updates',
+      title: 'Version, updates and code verification',
+      body: [
+        p('This server runs VaultOTP ', b(version ? `v${version}` : '?'), '. Official versions are published, signed, on ', source ? h('a', { href: `${source}/releases`, target: '_blank', rel: 'noopener noreferrer' }, 'GitHub') : 'GitHub', '; what changed is in the CHANGELOG.'),
+        p('The ', b('VaultOTP Verify'), ' browser extension checks on every visit that the page is exactly an official signed release, and warns you before you type the master password if it is not.'),
+        privateMode ? p('Administrator: update from the server with ', h('code', {}, 'deploy/update.sh latest private'), ' (automatic backup, build verified against the signature, live check). Details in docs/UPDATING.md.') : null,
       ],
     },
     {
@@ -371,6 +445,8 @@ export function viewHelp({ onBack, open, status, footer }) {
     freeTier: status.entryLimit < 1000,
     privateMode: status.registration === 'token',
     passwordLimit: status.passwordLimit,
+    version: status.version,
+    source: status.links?.source,
   };
   const list = (CONTENT[getLang()] || CONTENT.en)(ctx).filter(Boolean);
   const items = list.map((s) => h('details', { class: 'help-item', id: `help-${s.id}`, open: s.id === open },

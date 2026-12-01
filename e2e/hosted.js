@@ -115,7 +115,11 @@ try {
   await page.getByRole('button', { name: 'Am înțeles' }).click();
 
   step('server enforces the limit even if the UI is bypassed');
-  const direct = await page.evaluate(async () => (await fetch('/api/entries', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: crypto.randomUUID(), blob: 'v1.AAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAAAA' }) })).json());
+  const direct = await page.evaluate(async () => {
+    const { headSeq } = await (await fetch('/api/vault')).json();
+    const blob = 'v1.AAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAAAA';
+    return (await fetch('/api/entries', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: crypto.randomUUID(), blob, head: blob, headSeq }) })).json();
+  });
   assert.equal(direct.error, 'entry_limit');
 
   step('a second user (English browser) gets the English UI and cannot see the first user\'s data');

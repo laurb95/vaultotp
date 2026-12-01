@@ -1,6 +1,6 @@
 {
   "name": "vaultotp",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Self-hosted, zero-knowledge TOTP authenticator (passkey + VPN only)",
   "main": "server/index.js",
   "scripts": {
@@ -8,10 +8,12 @@
     "start": "node server/index.js",
     "enroll-token": "node scripts/enroll-token.js",
     "test": "node --test test/*.test.js",
-    "test:e2e": "node e2e/run.js && node e2e/hosted.js && node e2e/pentest.js",
+    "test:e2e": "node e2e/run.js && node e2e/hosted.js && node e2e/pentest.js && node e2e/extension.js",
     "screenshots": "node e2e/screens.js screenshots",
     "test:pentest": "node --test test/pentest.test.js && node e2e/pentest.js",
-    "verify-instance": "node scripts/verify-instance.js"
+    "verify-instance": "node scripts/verify-instance.js",
+    "build:extension": "node scripts/build-extension.js",
+    "verify-dist": "node scripts/verify-dist.js"
   },
   "license": "MIT",
   "dependencies": {

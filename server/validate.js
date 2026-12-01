@@ -9,6 +9,7 @@ export const LIMITS = {
   maxBlobChars: 8192,      // a 2FA code
   maxLoginBlobChars: 32768, // a login: notes + password history
   maxNameChars: 64,
+  maxHeadChars: 262144, // encrypted vault head (ids + versions of up to 2000 items)
 };
 export const blobLimit = (kind) => (kind === 'login' ? LIMITS.maxLoginBlobChars : LIMITS.maxBlobChars);
 

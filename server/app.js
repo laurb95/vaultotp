@@ -4,6 +4,7 @@ import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -19,6 +20,11 @@ import { isCipherBlob, isUuid, isKdf, cleanName, LIMITS, blobLimit } from './val
 const SESSION_COOKIE = '__Host-vaultotp';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_STATIC = path.resolve(here, '../client/dist');
+// Release version (also public in /build-manifest.json); shown in Help so users can
+// compare with the GitHub releases.
+const VERSION = (() => {
+  try { return JSON.parse(fs.readFileSync(path.resolve(here, '../package.json'), 'utf8')).version; } catch { return null; }
+})();
 
 class HttpError extends Error {
   constructor(status, code) {
@@ -166,6 +172,21 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
   }
 
   const ev = (req, userId, type, detail) => repo.events.add(userId, type, req.ip, detail ?? null);
+
+  /**
+   * Rollback protection: every write that changes the item set carries the new
+   * encrypted vault head and the head sequence the client based it on. Applied in
+   * the same transaction as the item change; a stale sequence (another device
+   * wrote meanwhile) is refused with 409 head_conflict.
+   */
+  function readHeadInput(body) {
+    const { head, headSeq } = body || {};
+    if (!isCipherBlob(head, LIMITS.maxHeadChars) || !Number.isInteger(headSeq) || headSeq < 0) fail(400, 'bad_head');
+    return { head, headSeq };
+  }
+  function applyHead(userId, { head, headSeq }) {
+    if (!repo.users.casHead(userId, headSeq, head)) fail(409, 'head_conflict');
+  }
   const entryLimit = (user) => user?.entry_limit ?? config.entryLimit;
   const passwordLimit = (user) => user?.password_limit ?? config.passwordLimit;
   const limitFor = (user, kind) => (kind === 'login' ? passwordLimit(user) : entryLimit(user));
@@ -231,6 +252,20 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
     return v.registrationInfo;
   }
 
+  /**
+   * Maximum-security mode accepts only device-bound passkeys: single-device and not
+   * backed up (security keys, platform authenticators without cloud sync), so a
+   * compromised cloud account (iCloud, Google, password manager) cannot sign in.
+   */
+  const isDeviceBound = (deviceType, backedUp) => deviceType === 'singleDevice' && !backedUp;
+  function requireDeviceBoundIfStrict(req, userId, info) {
+    const user = repo.users.get(userId);
+    if (user?.strict && !isDeviceBound(info.credentialDeviceType, info.credentialBackedUp)) {
+      ev(req, userId, 'strict_passkey_refused');
+      fail(403, 'strict_device_bound');
+    }
+  }
+
   function storeCredential(userId, info, name) {
     const { credential, credentialDeviceType, credentialBackedUp } = info;
     repo.credentials.insert({
@@ -267,6 +302,8 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
       setupRequired: config.registration === 'token' && repo.users.count() === 0,
       authenticated: !!s,
       vaultInitialized: !!user?.vault,
+      strict: !!user?.strict,
+      version: VERSION,
       entryLimit: entryLimit(user),
       passwordLimit: passwordLimit(user),
       hibp: config.hibp,
@@ -353,6 +390,7 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
       startSession(req, reply, userId, info.credential.id);
       return { ok: true, recoveryCode };
     }
+    requireDeviceBoundIfStrict(req, ch.user_id, info);
     repo.transaction(() => {
       if (repo.credentials.count(ch.user_id) >= config.maxPasskeysPerUser) fail(409, 'passkey_limit');
       storeCredential(ch.user_id, info, label);
@@ -383,6 +421,7 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
     const ch = repo.challenges.consume(challengeId, 'recover');
     if (!ch) fail(400, 'invalid_challenge');
     const info = await verifyRegistration(req, ch, response);
+    requireDeviceBoundIfStrict(req, ch.user_id, info);
     const label = cleanName(name) || 'Passkey';
     const recoveryCode = newRecoveryCode();
     repo.transaction(() => {
@@ -437,7 +476,12 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
     if (!v.verified) fail(401, 'verification_failed');
     const uh = r.response?.userHandle;
     if (uh && uh !== user.handle) fail(401, 'verification_failed');
-    repo.credentials.touch(cred.id, v.authenticationInfo.newCounter);
+    const { credentialDeviceType, credentialBackedUp } = v.authenticationInfo;
+    repo.credentials.touch(cred.id, v.authenticationInfo.newCounter, credentialBackedUp);
+    if (user.strict && !(isDeviceBound(cred.device_type, cred.backed_up) && isDeviceBound(credentialDeviceType, credentialBackedUp))) {
+      ev(req, user.id, 'strict_passkey_refused', cred.name);
+      fail(403, 'strict_device_bound');
+    }
     return { cred, user };
   }
 
@@ -448,7 +492,7 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
     const { cred, user } = await verifyAssertion(req, ch, response);
     startSession(req, reply, user.id, cred.id);
     ev(req, user.id, 'login', cred.name);
-    return { ok: true, prfWrappedKey: cred.prf_wrapped_key, vaultInitialized: !!user.vault };
+    return { ok: true, prfWrappedKey: user.strict ? null : cred.prf_wrapped_key, vaultInitialized: !!user.vault };
   });
 
   // ---------------------------------------------------------------- re-auth (+ optional PRF enable)
@@ -474,6 +518,7 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
     if (cred.id !== s.credential_id) fail(401, 'verification_failed');
     repo.sessions.reauth(s.hash);
     if (prfWrappedKey !== undefined) {
+      if (repo.users.get(s.user_id).strict) fail(409, 'strict_no_prf');
       if (!repo.users.vault(s.user_id)) fail(409, 'vault_not_initialized');
       if (!isCipherBlob(prfWrappedKey, 512)) fail(400, 'bad_wrapped_key');
       repo.credentials.setPrf(s.user_id, cred.id, prfWrappedKey);
@@ -498,6 +543,29 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
     return { recoveryCode };
   });
 
+  // Maximum-security mode (docs/design/maximum-security-mode.md).
+  app.post('/api/account/strict', async (req) => {
+    const s = requireRecentAuth(req);
+    const { enabled } = req.body || {};
+    if (typeof enabled !== 'boolean') fail(400, 'bad_request');
+    if (enabled) {
+      const cur = repo.credentials.get(s.credential_id);
+      // Enabling from a synced passkey would lock the session out; it also proves
+      // the user really has a device-bound passkey to sign in with.
+      if (!isDeviceBound(cur.device_type, cur.backed_up)) fail(409, 'strict_needs_device_bound');
+      const ended = repo.transaction(() => {
+        repo.users.setStrict(s.user_id, true);
+        repo.credentials.clearAllPrf(s.user_id);
+        return repo.sessions.removeNotDeviceBound(s.user_id);
+      })();
+      ev(req, s.user_id, 'strict_enabled', ended ? String(ended) : null);
+    } else {
+      repo.users.setStrict(s.user_id, false);
+      ev(req, s.user_id, 'strict_disabled');
+    }
+    return { ok: true, strict: enabled };
+  });
+
   app.delete('/api/account', async (req, reply) => {
     const s = requireRecentAuth(req);
     repo.users.remove(s.user_id); // cascades: passkeys, sessions, entries, events
@@ -515,6 +583,7 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
       name: c.name,
       deviceType: c.device_type,
       backedUp: !!c.backed_up,
+      deviceBound: isDeviceBound(c.device_type, c.backed_up),
       prf: !!c.prf,
       createdAt: c.created_at,
       lastUsedAt: c.last_used_at,
@@ -559,6 +628,8 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
       wrappedKey: v.wrappedKey,
       keyVersion: v.keyVersion,
       emergencyWrapped: v.emergencyWrapped ?? null,
+      head: user.head ?? null,
+      headSeq: user.head_seq,
       ...limits,
       entries: repo.entries.list(s.user_id).map((e) => ({ id: e.id, kind: e.kind, blob: e.blob, revision: e.revision, updatedAt: e.updated_at })),
     };
@@ -568,9 +639,11 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
     const s = requireRecentAuth(req);
     const { kdf, wrappedKey } = req.body || {};
     if (!isKdf(kdf) || !isCipherBlob(wrappedKey, 512)) fail(400, 'bad_vault_params');
+    const headIn = readHeadInput(req.body);
     const ok = repo.transaction(() => {
       if (repo.users.vault(s.user_id)) return false;
       repo.users.setVault(s.user_id, { kdf, wrappedKey, keyVersion: 1 });
+      applyHead(s.user_id, headIn);
       return true;
     })();
     if (!ok) fail(409, 'already_initialized');
@@ -591,6 +664,7 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
       fail(400, 'bad_vault_params');
     }
     if (emergencyWrapped !== undefined && emergencyWrapped !== null && !isCipherBlob(emergencyWrapped, 512)) fail(400, 'bad_vault_params');
+    const headIn = readHeadInput(req.body);
     if (entries.length > 2 * LIMITS.maxEntries) fail(400, 'too_many_entries');
     for (const e of entries) {
       if (!e || !isUuid(e.id) || !isCipherBlob(e.blob, LIMITS.maxLoginBlobChars)) fail(400, 'bad_entry');
@@ -604,6 +678,7 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
       const current = new Set(kinds.keys());
       const incoming = new Set(entries.map((e) => e.id));
       if (current.size !== incoming.size || [...current].some((id) => !incoming.has(id))) return 'conflict';
+      if (!repo.users.casHead(s.user_id, headIn.headSeq, headIn.head)) return 'head_conflict';
       for (const e of entries) repo.entries.rewrite(s.user_id, e.id, e.blob);
       // A new vault key: wraps of the old one (PRF, emergency) are dropped unless the
       // client re-wrapped the new key itself (emergency reset issues a new emergency key).
@@ -617,8 +692,23 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
     if (result === 'not_initialized') fail(409, 'vault_not_initialized');
     if (result === 'conflict') fail(409, 'conflict');
     if (result === 'bad_entry') fail(400, 'bad_entry');
+    if (result === 'head_conflict') fail(409, 'head_conflict');
     ev(req, s.user_id, reason === 'emergency' ? 'master_password_reset_emergency' : 'master_password_changed');
     return { ok: true, keyVersion: keyVersion + 1 };
+  });
+
+  // ---------------------------------------------------------------- vault head
+  // Used once to create the head of a vault made before v4, and when the user
+  // explicitly accepts the current server state after a rollback warning.
+  app.put('/api/vault/head', async (req) => {
+    const s = requireRecentAuth(req);
+    const headIn = readHeadInput(req.body);
+    repo.transaction(() => {
+      if (!repo.users.vault(s.user_id)) fail(409, 'vault_not_initialized');
+      applyHead(s.user_id, headIn);
+    })();
+    ev(req, s.user_id, 'vault_head_reset');
+    return { ok: true, headSeq: headIn.headSeq + 1 };
   });
 
   // ---------------------------------------------------------------- emergency key
@@ -660,9 +750,11 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
     if (!isUuid(id) || !isCipherBlob(blob, blobLimit(kind))) fail(400, 'bad_entry');
     const user = repo.users.get(s.user_id);
     if (!user.vault) fail(409, 'vault_not_initialized');
+    const headIn = readHeadInput(req.body);
     repo.transaction(() => {
       if (repo.entries.count(s.user_id, kind) >= limitFor(user, kind)) fail(409, kind === 'login' ? 'password_limit' : 'entry_limit');
       if (repo.entries.get(s.user_id, id)) fail(409, 'exists');
+      applyHead(s.user_id, headIn);
       repo.entries.insert(s.user_id, id, blob, kind);
     })();
     ev(req, s.user_id, kind === 'login' ? 'login_item_added' : 'entry_added');
@@ -680,7 +772,11 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
     const existing = repo.entries.get(s.user_id, id);
     if (!existing) fail(404, 'not_found');
     if (blob.length > blobLimit(existing.kind)) fail(400, 'bad_entry');
-    if (!repo.entries.update(s.user_id, id, blob, revision)) fail(409, 'conflict');
+    const headIn = readHeadInput(req.body);
+    repo.transaction(() => {
+      if (!repo.entries.update(s.user_id, id, blob, revision)) fail(409, 'conflict');
+      applyHead(s.user_id, headIn);
+    })();
     return { id, revision: revision + 1 };
   });
 
@@ -688,8 +784,13 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
     const s = requireRecentAuth(req);
     const { id } = req.params;
     if (!isUuid(id)) fail(400, 'bad_entry');
+    const headIn = readHeadInput(req.body);
     const existing = repo.entries.get(s.user_id, id);
-    if (!existing || !repo.entries.remove(s.user_id, id)) fail(404, 'not_found');
+    if (!existing) fail(404, 'not_found');
+    repo.transaction(() => {
+      if (!repo.entries.remove(s.user_id, id)) fail(404, 'not_found');
+      applyHead(s.user_id, headIn);
+    })();
     ev(req, s.user_id, existing.kind === 'login' ? 'login_item_deleted' : 'entry_deleted');
     return { ok: true };
   });

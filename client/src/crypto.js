@@ -190,6 +190,29 @@ export async function importVaultKey(raw) {
   return subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
 }
 
+const AAD_HEAD = enc.encode('vaultotp:head:v1');
+
+/**
+ * Device marker id for rollback protection: a deterministic, key-dependent value
+ * (AES-GCM of a fixed label under a fixed, never otherwise used all-zero IV; random
+ * 96-bit IVs used everywhere else cannot realistically collide with it). It lets a
+ * device remember "this vault already had an integrity head" without the server
+ * being able to compute or forge the id. Reveals nothing but equality.
+ */
+export async function vaultMarkerId(vaultKey) {
+  const out = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv: new Uint8Array(12) }, vaultKey, enc.encode('vaultotp:device-marker:v1')));
+  return bytesToB64url(out.slice(0, 16));
+}
+
+/** The vault head (rollback protection) is authenticated with its own AAD. */
+export async function encryptHead(vaultKey, head) {
+  return seal(vaultKey, enc.encode(JSON.stringify(head)), AAD_HEAD);
+}
+
+export async function decryptHead(vaultKey, blob) {
+  return JSON.parse(dec.decode(await open(vaultKey, blob, AAD_HEAD)));
+}
+
 export async function encryptEntry(vaultKey, id, obj) {
   const pt = enc.encode(JSON.stringify(obj));
   try {
