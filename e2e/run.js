@@ -269,7 +269,9 @@ try {
   await page.getByRole('button', { name: 'Schimbă parola și rotește cheia' }).click();
   await page.locator('dialog').getByRole('button', { name: 'Continuă' }).click();
   await waitToast(/Parola master a fost schimbată/);
-  assert.equal(await page.getByText('deblocare cu passkey', { exact: true }).count(), 0, 'PRF cleared after rotation');
+  // The passkey list is re-fetched after the toast; wait for it instead of racing it.
+  await page.waitForFunction(() => ![...document.querySelectorAll('.tag')].some((t) => t.textContent === 'deblocare cu passkey'), null, { timeout: 10000 })
+    .catch(() => { throw new Error('PRF cleared after rotation'); });
 
   step('export encrypted backup');
   const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Export criptat' }).click()]);
