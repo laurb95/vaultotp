@@ -55,6 +55,10 @@ export function loadConfig(env = process.env) {
     // 'open' : anyone who can reach the server may create an account (public free tier).
     registration,
     entryLimit: int('ENTRY_LIMIT', 1000, 1, 1000),
+    passwordLimit: int('PASSWORD_LIMIT', 1000, 0, 1000), // 0 = password manager disabled on this instance
+    // Opt-in (per browser) breach check against api.pwnedpasswords.com (k-anonymity).
+    // false = the CSP does not even allow the connection.
+    hibp: (env.HIBP_ENABLED ?? 'true') !== 'false',
     maxUsers: int('MAX_USERS', 0, 0, 10_000_000), // 0 = unlimited
     maxPasskeysPerUser: int('MAX_PASSKEYS_PER_USER', 10, 1, 50),
     signupsPerIpPerHour: int('SIGNUPS_PER_IP_PER_HOUR', 5, 1, 1000),

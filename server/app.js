@@ -12,9 +12,9 @@ import {
   generateAuthenticationOptions,
   verifyAuthenticationResponse,
 } from '@simplewebauthn/server';
-import { isAllowed } from './cidr.js';
+import { isAllowed, rateLimitKey } from './cidr.js';
 import { sha256, newRecoveryCode, normalizeRecoveryCode } from './db.js';
-import { isCipherBlob, isUuid, isKdf, cleanName, LIMITS } from './validate.js';
+import { isCipherBlob, isUuid, isKdf, cleanName, LIMITS, blobLimit } from './validate.js';
 
 const SESSION_COOKIE = '__Host-vaultotp';
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -41,7 +41,11 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
       redact: ['req.headers.cookie', 'req.headers.authorization', 'res.headers["set-cookie"]'],
     },
     trustProxy: config.trustProxy,
-    bodyLimit: 1024 * 1024, // key rotation uploads every entry at once
+    bodyLimit: 1024 * 1024,
+    // Slow-client protection when the app is reached without the reverse proxy.
+    connectionTimeout: 30_000,
+    requestTimeout: 30_000,
+    keepAliveTimeout: 10_000,
   });
 
   const idleMs = config.sessionIdleMinutes * 60_000;
@@ -73,7 +77,7 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
   });
 
   await app.register(cookie);
-  await app.register(rateLimit, { global: true, max: 300, timeWindow: '1 minute' });
+  await app.register(rateLimit, { global: true, max: 300, timeWindow: '1 minute', keyGenerator: (req) => rateLimitKey(req.ip) });
   await app.register(helmet, {
     contentSecurityPolicy: {
       useDefaults: false,
@@ -83,13 +87,16 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
         scriptSrc: ["'self'", "'wasm-unsafe-eval'"],
         styleSrc: ["'self'"],
         imgSrc: ["'self'", 'data:', 'blob:'],
-        connectSrc: ["'self'"],
+        connectSrc: config.hibp ? ["'self'", 'https://api.pwnedpasswords.com'] : ["'self'"],
         manifestSrc: ["'self'"],
         mediaSrc: ["'self'", 'blob:'],
         baseUri: ["'none'"],
         formAction: ["'none'"],
         frameAncestors: ["'none'"],
         objectSrc: ["'none'"],
+        // DOM-XSS hardening: string-to-script/HTML sinks (innerHTML, eval, …) throw.
+        requireTrustedTypesFor: ["'script'"],
+        trustedTypes: ["'none'"],
       },
     },
     crossOriginEmbedderPolicy: { policy: 'require-corp' },
@@ -100,7 +107,10 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
   });
   app.addHook('onSend', async (req, reply, payload) => {
     reply.header('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(), payment=(), usb=(), clipboard-write=(self)');
-    reply.header('Cache-Control', req.url.startsWith('/api/') ? 'no-store' : 'no-cache');
+    // API responses and the HTML shell are never stored (also keeps the page out of
+    // the back-forward cache); hashed static assets may be revalidated.
+    const isHtml = String(reply.getHeader('content-type') || '').startsWith('text/html');
+    reply.header('Cache-Control', req.url.startsWith('/api/') || isHtml ? 'no-store' : 'no-cache');
     return payload;
   });
 
@@ -157,6 +167,8 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
 
   const ev = (req, userId, type, detail) => repo.events.add(userId, type, req.ip, detail ?? null);
   const entryLimit = (user) => user?.entry_limit ?? config.entryLimit;
+  const passwordLimit = (user) => user?.password_limit ?? config.passwordLimit;
+  const limitFor = (user, kind) => (kind === 'login' ? passwordLimit(user) : entryLimit(user));
 
   // Periodic cleanup.
   const purge = () => {
@@ -256,6 +268,8 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
       authenticated: !!s,
       vaultInitialized: !!user?.vault,
       entryLimit: entryLimit(user),
+      passwordLimit: passwordLimit(user),
+      hibp: config.hibp,
       links: { source: config.sourceUrl, privacy: config.privacyUrl, terms: config.termsUrl },
     };
   });
@@ -487,6 +501,7 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
   app.delete('/api/account', async (req, reply) => {
     const s = requireRecentAuth(req);
     repo.users.remove(s.user_id); // cascades: passkeys, sessions, entries, events
+    try { repo.db.pragma('wal_checkpoint(TRUNCATE)'); } catch { /* best effort: old pages leave the WAL */ }
     req.log.info('account deleted');
     reply.clearCookie(SESSION_COOKIE, { path: '/', secure: true, httpOnly: true, sameSite: 'strict' });
     return { ok: true };
@@ -536,14 +551,15 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
     const s = requireSession(req);
     const user = repo.users.get(s.user_id);
     const v = user.vault ? JSON.parse(user.vault) : null;
-    if (!v) return { initialized: false, entryLimit: entryLimit(user) };
+    const limits = { entryLimit: entryLimit(user), passwordLimit: passwordLimit(user) };
+    if (!v) return { initialized: false, ...limits };
     return {
       initialized: true,
       kdf: v.kdf,
       wrappedKey: v.wrappedKey,
       keyVersion: v.keyVersion,
-      entryLimit: entryLimit(user),
-      entries: repo.entries.list(s.user_id).map((e) => ({ id: e.id, blob: e.blob, revision: e.revision, updatedAt: e.updated_at })),
+      ...limits,
+      entries: repo.entries.list(s.user_id).map((e) => ({ id: e.id, kind: e.kind, blob: e.blob, revision: e.revision, updatedAt: e.updated_at })),
     };
   });
 
@@ -566,21 +582,24 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
    * The client re-encrypts every entry with a fresh vault key, so a leaked old
    * wrapped key / old password is useless against the new ciphertexts.
    */
-  app.put('/api/vault/key', async (req) => {
+  // Big bodies (every entry re-encrypted) → tight rate limit; rotations are rare.
+  app.put('/api/vault/key', { bodyLimit: 16 * 1024 * 1024, config: { rateLimit: { max: 5, timeWindow: '15 minutes' } } }, async (req) => {
     const s = requireRecentAuth(req);
     const { kdf, wrappedKey, keyVersion, entries } = req.body || {};
     if (!isKdf(kdf) || !isCipherBlob(wrappedKey, 512) || !Number.isInteger(keyVersion) || !Array.isArray(entries)) {
       fail(400, 'bad_vault_params');
     }
-    if (entries.length > LIMITS.maxEntries) fail(400, 'too_many_entries');
+    if (entries.length > 2 * LIMITS.maxEntries) fail(400, 'too_many_entries');
     for (const e of entries) {
-      if (!e || !isUuid(e.id) || !isCipherBlob(e.blob)) fail(400, 'bad_entry');
+      if (!e || !isUuid(e.id) || !isCipherBlob(e.blob, LIMITS.maxLoginBlobChars)) fail(400, 'bad_entry');
     }
     const result = repo.transaction(() => {
       const v = repo.users.vault(s.user_id);
       if (!v) return 'not_initialized';
       if (v.keyVersion !== keyVersion) return 'conflict';
-      const current = new Set(repo.entries.ids(s.user_id));
+      const kinds = repo.entries.kinds(s.user_id);
+      if (entries.some((e) => e.blob.length > blobLimit(kinds.get(e.id)))) return 'bad_entry';
+      const current = new Set(kinds.keys());
       const incoming = new Set(entries.map((e) => e.id));
       if (current.size !== incoming.size || [...current].some((id) => !incoming.has(id))) return 'conflict';
       for (const e of entries) repo.entries.rewrite(s.user_id, e.id, e.blob);
@@ -591,6 +610,7 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
     })();
     if (result === 'not_initialized') fail(409, 'vault_not_initialized');
     if (result === 'conflict') fail(409, 'conflict');
+    if (result === 'bad_entry') fail(400, 'bad_entry');
     ev(req, s.user_id, 'master_password_changed');
     return { ok: true, keyVersion: keyVersion + 1 };
   });
@@ -598,26 +618,29 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
   // ---------------------------------------------------------------- entries
   app.post('/api/entries', async (req, reply) => {
     const s = requireSession(req);
-    const { id, blob } = req.body || {};
-    if (!isUuid(id) || !isCipherBlob(blob)) fail(400, 'bad_entry');
+    const { id, blob, kind = 'totp' } = req.body || {};
+    if (kind !== 'totp' && kind !== 'login') fail(400, 'bad_entry');
+    if (!isUuid(id) || !isCipherBlob(blob, blobLimit(kind))) fail(400, 'bad_entry');
     const user = repo.users.get(s.user_id);
     if (!user.vault) fail(409, 'vault_not_initialized');
     repo.transaction(() => {
-      if (repo.entries.count(s.user_id) >= entryLimit(user)) fail(409, 'entry_limit');
+      if (repo.entries.count(s.user_id, kind) >= limitFor(user, kind)) fail(409, kind === 'login' ? 'password_limit' : 'entry_limit');
       if (repo.entries.get(s.user_id, id)) fail(409, 'exists');
-      repo.entries.insert(s.user_id, id, blob);
+      repo.entries.insert(s.user_id, id, blob, kind);
     })();
-    ev(req, s.user_id, 'entry_added');
+    ev(req, s.user_id, kind === 'login' ? 'login_item_added' : 'entry_added');
     reply.code(201);
-    return { id, revision: 1 };
+    return { id, kind, revision: 1 };
   });
 
   app.put('/api/entries/:id', async (req) => {
     const s = requireSession(req);
     const { id } = req.params;
     const { blob, revision } = req.body || {};
-    if (!isUuid(id) || !isCipherBlob(blob) || !Number.isInteger(revision)) fail(400, 'bad_entry');
-    if (!repo.entries.get(s.user_id, id)) fail(404, 'not_found');
+    if (!isUuid(id) || !isCipherBlob(blob, LIMITS.maxLoginBlobChars) || !Number.isInteger(revision)) fail(400, 'bad_entry');
+    const existing = repo.entries.get(s.user_id, id);
+    if (!existing) fail(404, 'not_found');
+    if (blob.length > blobLimit(existing.kind)) fail(400, 'bad_entry');
     if (!repo.entries.update(s.user_id, id, blob, revision)) fail(409, 'conflict');
     return { id, revision: revision + 1 };
   });
@@ -626,8 +649,9 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
     const s = requireSession(req);
     const { id } = req.params;
     if (!isUuid(id)) fail(400, 'bad_entry');
-    if (!repo.entries.remove(s.user_id, id)) fail(404, 'not_found');
-    ev(req, s.user_id, 'entry_deleted');
+    const existing = repo.entries.get(s.user_id, id);
+    if (!existing || !repo.entries.remove(s.user_id, id)) fail(404, 'not_found');
+    ev(req, s.user_id, existing.kind === 'login' ? 'login_item_deleted' : 'entry_deleted');
     return { ok: true };
   });
 

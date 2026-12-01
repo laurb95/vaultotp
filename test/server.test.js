@@ -428,3 +428,92 @@ test('numeric config is read from the provided env (regression)', () => {
   assert.throws(() => loadConfig({ ...env, REGISTRATION: 'anyone' }), /REGISTRATION/);
   assert.throws(() => loadConfig({ ...env, PRIVACY_URL: 'http://x.test' }), /https/);
 });
+
+// ------------------------------------------------------------------ password manager (v3)
+test('logins and 2FA codes have separate limits; kind is stored and returned', async () => {
+  await withApp({ REGISTRATION: 'open', ENTRY_LIMIT: '2', PASSWORD_LIMIT: '3' }, async (a, r) => {
+    const uid = r.users.create(r.newHandle(), null);
+    const credId = crypto.randomBytes(16).toString('base64url');
+    r.credentials.insert({ id: credId, user_id: uid, public_key: Buffer.alloc(10), counter: 0, transports: '[]', name: 't', device_type: 'x', backed_up: 0 });
+    const token = crypto.randomBytes(32).toString('base64url');
+    r.sessions.create(sha256(token), uid, credId);
+    const cookie = `__Host-vaultotp=${token}`;
+    const call = (method, url, body) => a.inject({ method, url, headers: { cookie, origin: ORIGIN, ...(body ? { 'content-type': 'application/json' } : {}) }, payload: body ? JSON.stringify(body) : undefined });
+    await call('POST', '/api/vault/init', { kdf: kdf(), wrappedKey: blob() });
+    const st = (await call('GET', '/api/status')).json();
+    assert.equal(st.passwordLimit, 3);
+    assert.equal(st.hibp, true);
+    for (let i = 0; i < 2; i++) assert.equal((await call('POST', '/api/entries', { id: crypto.randomUUID(), blob: blob() })).statusCode, 201);
+    assert.equal((await call('POST', '/api/entries', { id: crypto.randomUUID(), blob: blob() })).json().error, 'entry_limit');
+    for (let i = 0; i < 3; i++) assert.equal((await call('POST', '/api/entries', { id: crypto.randomUUID(), blob: blob(), kind: 'login' })).statusCode, 201, 'logins unaffected by the 2FA limit');
+    assert.equal((await call('POST', '/api/entries', { id: crypto.randomUUID(), blob: blob(), kind: 'login' })).json().error, 'password_limit');
+    assert.equal((await call('POST', '/api/entries', { id: crypto.randomUUID(), blob: blob(), kind: 'note' })).statusCode, 400, 'unknown kind');
+    const v = (await call('GET', '/api/vault')).json();
+    assert.equal(v.passwordLimit, 3);
+    assert.deepEqual(v.entries.map((e) => e.kind).sort(), ['login', 'login', 'login', 'totp', 'totp']);
+    r.db.prepare('UPDATE users SET password_limit = 4 WHERE id = ?').run(uid);
+    assert.equal((await call('POST', '/api/entries', { id: crypto.randomUUID(), blob: blob(), kind: 'login' })).statusCode, 201, 'per-user override');
+  });
+});
+
+test('login blobs may be larger than 2FA blobs, within their own cap', async () => {
+  const { cookie } = login();
+  await initVault(cookie);
+  const big = blob(20000); // ~26.7k base64url chars
+  assert.equal((await req('POST', '/api/entries', { cookie, body: { id: crypto.randomUUID(), blob: big } })).statusCode, 400, 'too big for a 2FA code');
+  const id = crypto.randomUUID();
+  assert.equal((await req('POST', '/api/entries', { cookie, body: { id, blob: big, kind: 'login' } })).statusCode, 201);
+  assert.equal((await req('PUT', `/api/entries/${id}`, { cookie, body: { blob: blob(30000), revision: 1 } })).statusCode, 400, 'over the login cap');
+  const totpId = crypto.randomUUID();
+  await req('POST', '/api/entries', { cookie, body: { id: totpId, blob: blob() } });
+  assert.equal((await req('PUT', `/api/entries/${totpId}`, { cookie, body: { blob: big, revision: 1 } })).statusCode, 400, 'a 2FA code cannot grow into a login-sized blob');
+});
+
+test('key rotation re-encrypts logins too and respects per-kind blob caps', async () => {
+  const { cookie } = login();
+  await initVault(cookie);
+  const t1 = crypto.randomUUID();
+  const l1 = crypto.randomUUID();
+  await req('POST', '/api/entries', { cookie, body: { id: t1, blob: blob() } });
+  await req('POST', '/api/entries', { cookie, body: { id: l1, blob: blob(), kind: 'login' } });
+  const bad = await req('PUT', '/api/vault/key', { cookie, body: { kdf: kdf(), wrappedKey: blob(), keyVersion: 1, entries: [{ id: t1, blob: blob(20000) }, { id: l1, blob: blob() }] } });
+  assert.equal(bad.statusCode, 400);
+  const ok = await req('PUT', '/api/vault/key', { cookie, body: { kdf: kdf(), wrappedKey: blob(), keyVersion: 1, entries: [{ id: t1, blob: blob() }, { id: l1, blob: blob(20000) }] } });
+  assert.equal(ok.statusCode, 200);
+  const kinds = (await req('GET', '/api/vault', { cookie })).json().entries.map((e) => e.kind).sort();
+  assert.deepEqual(kinds, ['login', 'totp'], 'kinds preserved');
+});
+
+test('PASSWORD_LIMIT=0 disables the password manager; HIBP_ENABLED=false removes it from the CSP', async () => {
+  await withApp({ PASSWORD_LIMIT: '0', HIBP_ENABLED: 'false' }, async (a) => {
+    const r = await a.inject({ url: '/' });
+    assert.doesNotMatch(r.headers['content-security-policy'], /pwnedpasswords/);
+    const st = (await a.inject({ url: '/api/status' })).json();
+    assert.equal(st.passwordLimit, 0);
+    assert.equal(st.hibp, false);
+  });
+  const r = await req('GET', '/');
+  assert.match(r.headers['content-security-policy'], /connect-src 'self' https:\/\/api\.pwnedpasswords\.com/);
+});
+
+test('schema v2 databases are migrated to v3 in place, data kept', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const Database = (await import('better-sqlite3')).default;
+  const p = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'v2-')), 'db');
+  const old = new Database(p);
+  old.exec(`CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    INSERT INTO meta VALUES ('schema_version', '2');
+    CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, handle TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, vault TEXT, recovery_hash TEXT UNIQUE, entry_limit INTEGER);
+    CREATE TABLE entries (user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, id TEXT NOT NULL, blob TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (user_id, id));
+    INSERT INTO users (handle, created_at) VALUES ('h', 1);
+    INSERT INTO entries VALUES (1, 'e1', 'v1.x.y', 1, 1, 1);`);
+  old.close();
+  const repo2 = openDb(p);
+  assert.equal(repo2.meta.get('schema_version'), '3');
+  assert.deepEqual(repo2.entries.list(1).map((e) => [e.id, e.kind]), [['e1', 'totp']]);
+  assert.equal(repo2.users.get(1).password_limit, null);
+  repo2.db.close();
+  assert.doesNotThrow(() => openDb(p).db.close(), 're-open is idempotent');
+});

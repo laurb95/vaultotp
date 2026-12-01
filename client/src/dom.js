@@ -39,6 +39,13 @@ const ICONS = {
   logout: ['M10 5H5v14h5', 'M14 8l4 4-4 4M18 12H9'],
   search: ['circle:11,11', 'M16 16l4 4'],
   help: ['circle:12,12', 'M9.6 9.4a2.5 2.5 0 1 1 3.4 2.4c-.6.3-1 .8-1 1.5v.4', 'M12 17.2v.1'],
+  key: ['circle:8,15', 'M11 12l8-8', 'M16 7l2.5 2.5', 'M18.5 4.5L21 7'],
+  user: ['circle:12,8', 'M5 20a7 7 0 0 1 14 0'],
+  external: ['M14 4h6v6', 'M20 4l-9 9', 'M18 14v6H4V6h6'],
+  shield: ['M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z', 'M9 12l2 2 4-4'],
+  refresh: ['M20 11a8 8 0 1 0-2.3 5.7', 'M20 5v6h-6'],
+  eye: ['M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z', 'circle:12,12'],
+  copy: ['M9 9h11v11H9z', 'M5 15H4V4h11v1'],
 };
 /** Decorative inline icon (aria-hidden); always pair with visible text or aria-label. */
 export function icon(name) {
@@ -46,7 +53,7 @@ export function icon(name) {
   for (const d of ICONS[name]) {
     if (d.startsWith('circle:')) {
       const [cx, cy] = d.slice(7).split(',');
-      s.append(svg('circle', { cx, cy, r: { search: 6, camera: 3.5, help: 9 }[name] ?? 2 }));
+      s.append(svg('circle', { cx, cy, r: { search: 6, camera: 3.5, help: 9, key: 4, user: 4, eye: 3 }[name] ?? 2 }));
     } else s.append(svg('path', { d }));
   }
   return s;

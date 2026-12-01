@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
+export const MAX_EVENTS_PER_USER = 1000;
+export const KINDS = ['totp', 'login'];
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -17,7 +19,8 @@ CREATE TABLE IF NOT EXISTS users (
   created_at    INTEGER NOT NULL,
   vault         TEXT,                          -- JSON { kdf, wrappedKey, keyVersion } (wrapped key is ciphertext)
   recovery_hash TEXT UNIQUE,                   -- sha256(recovery code); the code itself is shown once
-  entry_limit   INTEGER                        -- per-user override; NULL = server default
+  entry_limit   INTEGER,                       -- per-user override of the 2FA code limit; NULL = server default
+  password_limit INTEGER                       -- per-user override of the password limit; NULL = server default
 );
 
 -- Passkeys. prf_wrapped_key is the vault key encrypted (client-side) with a key
@@ -68,6 +71,7 @@ CREATE TABLE IF NOT EXISTS enroll_tokens (
 CREATE TABLE IF NOT EXISTS entries (
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   id         TEXT NOT NULL,                    -- client-generated UUID, bound as AAD
+  kind       TEXT NOT NULL DEFAULT 'totp' CHECK (kind IN ('totp', 'login')), -- plaintext only for limits/listing; the client trusts the encrypted type
   blob       TEXT NOT NULL,
   revision   INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL,
@@ -112,7 +116,11 @@ export function openDb(dbPath) {
   db.pragma('secure_delete = ON');
   const hasMeta = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").get();
   if (hasMeta) {
-    const v = db.prepare("SELECT value FROM meta WHERE key='schema_version'").get()?.value;
+    let v = db.prepare("SELECT value FROM meta WHERE key='schema_version'").get()?.value;
+    if (v === '2') {
+      migrate2to3(db);
+      v = '3';
+    }
     if (v !== String(SCHEMA_VERSION)) {
       throw new Error(`Database schema version ${v ?? '1'} is not supported by this build (expects ${SCHEMA_VERSION}). ` +
         'Export an encrypted backup with the old version and import it into a fresh database.');
@@ -124,6 +132,15 @@ export function openDb(dbPath) {
     try { fs.chmodSync(dbPath, 0o600); } catch { /* best effort */ }
   }
   return createRepo(db);
+}
+
+/** v2 → v3: item kinds (2FA codes + password manager logins) and a per-user password limit. */
+function migrate2to3(db) {
+  db.transaction(() => {
+    db.exec("ALTER TABLE entries ADD COLUMN kind TEXT NOT NULL DEFAULT 'totp' CHECK (kind IN ('totp', 'login'))");
+    db.exec('ALTER TABLE users ADD COLUMN password_limit INTEGER');
+    db.prepare("UPDATE meta SET value = '3' WHERE key = 'schema_version'").run();
+  })();
 }
 
 function createRepo(db) {
@@ -246,12 +263,12 @@ function createRepo(db) {
     },
 
     entries: {
-      list: (u) => stmt('SELECT id, blob, revision, updated_at FROM entries WHERE user_id = ? ORDER BY created_at').all(u),
-      count: (u) => stmt('SELECT COUNT(*) AS n FROM entries WHERE user_id = ?').get(u).n,
-      get: (u, id) => stmt('SELECT id, blob, revision FROM entries WHERE user_id = ? AND id = ?').get(u, id),
-      insert: (u, id, blob) => {
+      list: (u) => stmt('SELECT id, kind, blob, revision, updated_at FROM entries WHERE user_id = ? ORDER BY created_at').all(u),
+      count: (u, kind) => stmt('SELECT COUNT(*) AS n FROM entries WHERE user_id = ? AND kind = ?').get(u, kind).n,
+      get: (u, id) => stmt('SELECT id, kind, blob, revision FROM entries WHERE user_id = ? AND id = ?').get(u, id),
+      insert: (u, id, blob, kind = 'totp') => {
         const t = now();
-        stmt('INSERT INTO entries (user_id, id, blob, revision, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)').run(u, id, blob, t, t);
+        stmt('INSERT INTO entries (user_id, id, kind, blob, revision, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?)').run(u, id, kind, blob, t, t);
       },
       update: (u, id, blob, revision) =>
         stmt('UPDATE entries SET blob = ?, revision = revision + 1, updated_at = ? WHERE user_id = ? AND id = ? AND revision = ?')
@@ -260,11 +277,18 @@ function createRepo(db) {
         stmt('UPDATE entries SET blob = ?, revision = revision + 1, updated_at = ? WHERE user_id = ? AND id = ?').run(blob, now(), u, id).changes === 1,
       remove: (u, id) => stmt('DELETE FROM entries WHERE user_id = ? AND id = ?').run(u, id).changes === 1,
       ids: (u) => stmt('SELECT id FROM entries WHERE user_id = ?').all(u).map((r) => r.id),
+      kinds: (u) => new Map(stmt('SELECT id, kind FROM entries WHERE user_id = ?').all(u).map((r) => [r.id, r.kind])),
     },
 
     events: {
-      add: (userId, type, ip, detail = null) =>
-        stmt('INSERT INTO events (user_id, at, type, ip, detail) VALUES (?, ?, ?, ?, ?)').run(userId ?? null, now(), type, ip ?? null, detail),
+      add(userId, type, ip, detail = null) {
+        stmt('INSERT INTO events (user_id, at, type, ip, detail) VALUES (?, ?, ?, ?, ?)').run(userId ?? null, now(), type, ip ?? null, detail);
+        // Cap per user so the log cannot be abused to fill the disk.
+        if (userId != null) {
+          stmt(`DELETE FROM events WHERE user_id = ? AND id < (
+                  SELECT id FROM events WHERE user_id = ? ORDER BY id DESC LIMIT 1 OFFSET ${MAX_EVENTS_PER_USER - 1})`).run(userId, userId);
+        }
+      },
       recent: (userId, limit = 50) => stmt('SELECT at, type, ip, detail FROM events WHERE user_id = ? ORDER BY id DESC LIMIT ?').all(userId, limit),
       purge: (olderThanMs) => stmt('DELETE FROM events WHERE at < ?').run(now() - olderThanMs),
     },

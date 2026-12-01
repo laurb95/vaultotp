@@ -1,15 +1,15 @@
 # VaultOTP
 
-Open-source TOTP authenticator (Google Authenticator replacement) with a
-Bitwarden-style zero-knowledge vault: login **only with a passkey**, 2FA
-secrets encrypted and decrypted **only in the browser** with a master password.
+Open-source **2FA authenticator and password manager** with a Bitwarden-style
+zero-knowledge vault: login **only with a passkey**; 2FA secrets and passwords
+encrypted and decrypted **only in the browser** with a master password.
 
 Two ways to run it, same code:
 
-| Mode | Who can sign up | Network | Codes | Config |
+| Mode | Who can sign up | Network | Items | Config |
 |---|---|---|---|---|
-| **Private** (default) | Only via a one-time token from the server console | VPN only (WireGuard) | up to 1000 | `REGISTRATION=token`, `ALLOWED_CIDRS=<vpn subnet>` |
-| **Public free tier** (e.g. [otp.bbutech.ro](https://otp.bbutech.ro)) | Anyone, with a passkey (no email) | Internet | 5 per account | `REGISTRATION=open`, `ENTRY_LIMIT=5`, `ALLOWED_CIDRS=0.0.0.0/0,::/0` |
+| **Private** (default) | Only via a one-time token from the server console | VPN only (WireGuard) | up to 1000 codes + 1000 passwords | `REGISTRATION=token`, `ALLOWED_CIDRS=<vpn subnet>` |
+| **Public free tier** (e.g. [otp.bbutech.ro](https://otp.bbutech.ro)) | Anyone, with a passkey (no email) | Internet | 5 codes + 20 passwords per account | `REGISTRATION=open`, `ENTRY_LIMIT=5`, `PASSWORD_LIMIT=20`, `ALLOWED_CIDRS=0.0.0.0/0,::/0` |
 
 ## User guide
 
@@ -21,6 +21,13 @@ The same content is built into the app under **Help** (reachable before sign-in)
 The interface is available in **English and Romanian** (browser language by
 default; switch in the footer or Settings). Strings live in `client/src/i18n.js`;
 `test/i18n.test.js` fails if a key is missing in either language.
+
+## Security review
+
+A white-box review and penetration test (WebAuthn attacks with real signatures,
+IDOR, injection, CSRF, XSS, storage, bfcache, clickjacking, DoS) is documented
+in **[docs/SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md)**; every attack is a
+regression test (`test/pentest.test.js`, `e2e/pentest.js`).
 
 ## Security model
 
@@ -46,7 +53,10 @@ server stores: passkey public keys, KDF params, wrapped vault key, ciphertext bl
 | Data minimisation | No email, no name. Security events (with IP) are deleted after `EVENT_RETENTION_DAYS`. No analytics, no third-party scripts. |
 | Session | Random 256-bit token in `__Host-` cookie (HttpOnly, Secure, SameSite=Strict); only its SHA-256 is stored. 15 min idle / 12 h absolute. |
 | Sensitive actions | Adding/removing a passkey, creating the vault, changing the master password need a passkey verification from the last 5 minutes. |
-| CSRF / XSS | Exact `Origin` check + JSON-only on writes, `Sec-Fetch-Site` check; strict CSP (no inline script/style, no `eval`; only `wasm-unsafe-eval` for Argon2); DOM built with `textContent` only. |
+| CSRF / XSS | Exact `Origin` check + JSON-only on writes, `Sec-Fetch-Site` check; strict CSP (no inline script/style, no `eval`; only `wasm-unsafe-eval` for Argon2) with **Trusted Types** enforced (`trusted-types 'none'`); DOM built with `textContent` only; links limited to http(s). |
+| Master password | ≥ 12 characters and zxcvbn score 4 (≥ 10¹⁰ estimated guesses) for every new master password. |
+| Password manager | Same encryption as 2FA codes; per-item master-password re-prompt; history; local health report; optional HIBP k-anonymity check (`HIBP_ENABLED`). |
+| Abuse | Per-IP (IPv6: per /64) rate limits; tight limits on sign-up, recovery and key rotation; per-user caps on items, passkeys and log entries; server timeouts. |
 | Encryption | Argon2id → HKDF-SHA256 → AES-256-GCM. Vault key is a **non-extractable** WebCrypto key. Entries bound to their ID via AAD (server cannot swap them). |
 | KDF downgrade | The client refuses KDF parameters below 64 MiB / 3 iterations, so a compromised server cannot weaken them. |
 | Password change | Generates a **new vault key** and re-encrypts all entries atomically; signs out other sessions; clears passkey-unlock wraps. |
@@ -131,7 +141,7 @@ npm ci
 npm run build
 ORIGIN=http://localhost:3000 RP_ID=localhost ALLOWED_CIDRS=127.0.0.1/32,::1/128 npm start
 npm test                                         # unit + API tests
-CHROME_PATH=/usr/bin/google-chrome npm run test:e2e   # real Chrome + virtual passkey: private + public free tier
+CHROME_PATH=/usr/bin/google-chrome npm run test:e2e   # real Chrome + virtual passkey: private, public free tier, client pentest
 npm run screenshots                              # every screen at 320 / 375 / 820 / 1366 px
 ```
 

@@ -17,8 +17,9 @@ highest priority.
 
 ## Scope
 
-In scope: the server (`server/`), the browser client (`client/`), the
-cryptographic design, and the deployment files in `deploy/`.
+In scope: the server (`server/`), the browser client (`client/`, including the
+password manager), the cryptographic design, and the deployment files in
+`deploy/`. The latest internal review and pentest: `docs/SECURITY_REVIEW.md`.
 
 Known, documented limitations (not vulnerabilities, see README "Threat model"):
 a malicious server operator serving modified JavaScript; malware on an

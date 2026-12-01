@@ -85,6 +85,34 @@ async function runFor(vp) {
   await shot('06-edit-dialog');
   await page.keyboard.press('Escape');
 
+  // password manager
+  await page.getByRole('tab', { name: L['tabs.passwords'] }).click();
+  const D = () => page.locator('dialog').last();
+  for (const [n, u, pw, url] of [['Banca Transilvania', 'andrei.popescu', 'Ascend-Plumbing-Rarity7-Overlying', 'bancatransilvania.ro'], ['Gmail', 'andrei.popescu@gmail.com', 'password123', 'mail.google.com'], ['eMAG', 'andrei@example.com', 'password123', 'emag.ro'], ['GitHub', 'andrei-dev', 'xK9#mQ2$vL7@pR4!zT', 'github.com/login']]) {
+    await page.locator('.fab:visible, .add-inline:visible').first().click();
+    await D().getByLabel(L['pm.name'], { exact: true }).fill(n);
+    await D().getByLabel(L['pm.username']).fill(u);
+    await D().locator('input[autocomplete="new-password"]').fill(pw);
+    await D().getByLabel(L['pm.urls']).fill(url);
+    await D().getByRole('button', { name: L['common.save'] }).click();
+    await page.locator('.pw', { hasText: n }).waitFor();
+  }
+  await shot('12-passwords');
+  await page.locator('.fab:visible, .add-inline:visible').first().click();
+  await D().getByRole('button', { name: L['gen.title'] }).click();
+  await D().locator('input[autocomplete="new-password"]').fill('Ascend-Plumbing-Rarity7-Overlying');
+  await D().getByText(L['pm.str4']).waitFor();
+  await shot('13-password-generator');
+  await page.keyboard.press('Escape');
+  await page.locator('.pwmain', { hasText: 'Banca Transilvania' }).click();
+  await shot('14-password-item');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: L['health.button'] }).click();
+  await D().getByText(L['health.reused']).first().waitFor();
+  await shot('15-password-health');
+  await page.keyboard.press('Escape');
+  await page.getByRole('tab', { name: L['tabs.codes'] }).click();
+
   await page.getByRole('button', { name: L['common.settings'] }).click();
   await page.getByText(L['set.activity']).waitFor();
   await page.waitForTimeout(500);

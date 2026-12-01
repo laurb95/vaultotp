@@ -8,8 +8,9 @@
     "start": "node server/index.js",
     "enroll-token": "node scripts/enroll-token.js",
     "test": "node --test test/*.test.js",
-    "test:e2e": "node e2e/run.js && node e2e/hosted.js",
-    "screenshots": "node e2e/screens.js screenshots"
+    "test:e2e": "node e2e/run.js && node e2e/hosted.js && node e2e/pentest.js",
+    "screenshots": "node e2e/screens.js screenshots",
+    "test:pentest": "node --test test/pentest.test.js && node e2e/pentest.js"
   },
   "license": "MIT",
   "dependencies": {
@@ -22,6 +23,9 @@
     "fastify": "^5.12.8"
   },
   "devDependencies": {
+    "@zxcvbn-ts/core": "^4.3.0",
+    "@zxcvbn-ts/language-common": "^4.2.0",
+    "@zxcvbn-ts/language-en": "^4.1.2",
     "esbuild": "^0.28.2",
     "hash-wasm": "^4.13.0",
     "jsqr": "^1.4.0",

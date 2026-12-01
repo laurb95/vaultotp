@@ -5,11 +5,13 @@ import * as C from './crypto.js';
 import { importHmacKey, normalizeEntry } from './totp.js';
 import { get, post, put, del, ApiError } from './api.js';
 import * as webauthn from './webauthn.js';
+import { normalizeLogin, applyLoginEdit, loginKey } from './logins.js';
 
 export const state = {
   vault: null, // { kdf, wrappedKey, keyVersion }
   vaultKey: null, // CryptoKey | null
-  entries: [], // { id, revision, data, hmacKey, error }
+  entries: [], // 2FA codes: { id, revision, data, hmacKey, error }
+  logins: [], // password manager: { id, revision, data, error }
 };
 
 export const isUnlocked = () => !!state.vaultKey;
@@ -17,20 +19,47 @@ export const isUnlocked = () => !!state.vaultKey;
 export function lock() {
   state.vaultKey = null;
   state.entries = [];
+  state.logins = [];
   state.vault = null;
 }
 
 async function loadEntries(list) {
-  const out = [];
+  const totps = [];
+  const logins = [];
   for (const e of list) {
+    const kind = e.kind || 'totp';
+    const target = kind === 'login' ? logins : totps;
     try {
-      const data = normalizeEntry(await C.decryptEntry(state.vaultKey, e.id, e.blob));
-      out.push({ id: e.id, revision: e.revision, data, hmacKey: await importHmacKey(data.secret, data.algorithm) });
+      const raw = await C.decryptEntry(state.vaultKey, e.id, e.blob);
+      // The plaintext `kind` column is only used by the server for limits; the
+      // authenticated (encrypted) type is what counts. A mismatch = tampering.
+      if ((raw.type || 'totp') !== kind) throw new Error('kind mismatch');
+      if (kind === 'login') {
+        target.push({ id: e.id, revision: e.revision, data: normalizeLogin(raw) });
+      } else {
+        const data = normalizeEntry(raw);
+        target.push({ id: e.id, revision: e.revision, data, hmacKey: await importHmacKey(data.secret, data.algorithm) });
+      }
     } catch {
-      out.push({ id: e.id, revision: e.revision, data: null, hmacKey: null, error: true });
+      target.push({ id: e.id, revision: e.revision, data: null, hmacKey: null, error: true });
     }
   }
-  state.entries = out;
+  state.entries = totps;
+  state.logins = logins;
+}
+
+/** Re-prompt: checks the master password without changing any state. */
+export async function verifyMasterPassword(password) {
+  if (!state.vault) return false;
+  try {
+    const kek = await C.kekFromPassword(password, state.vault.kdf);
+    const raw = await C.unwrapVaultKey(kek, state.vault.wrappedKey);
+    raw.fill(0);
+    return true;
+  } catch (e) {
+    if (e instanceof C.DecryptError) return false;
+    throw e;
+  }
 }
 
 export async function fetchVault() {
@@ -132,7 +161,7 @@ export async function addEntry(data) {
   if (state.entries.some((e) => e.data && sameSecret(e.data, clean))) return { duplicate: true };
   const id = crypto.randomUUID();
   const blob = await C.encryptEntry(state.vaultKey, id, clean);
-  await post('/api/entries', { id, blob });
+  await post('/api/entries', { id, blob, kind: 'totp' });
   state.entries.push({ id, revision: 1, data: clean, hmacKey: await importHmacKey(clean.secret, clean.algorithm) });
   return { id };
 }
@@ -149,6 +178,28 @@ export async function updateEntry(entry, data) {
 export async function deleteEntry(entry) {
   await del(`/api/entries/${entry.id}`);
   state.entries = state.entries.filter((e) => e !== entry);
+  state.logins = state.logins.filter((e) => e !== entry);
+}
+
+// ------------------------------------------------------------------ password manager
+export async function addLogin(data) {
+  const clean = normalizeLogin(data);
+  const key = loginKey(clean);
+  if (state.logins.some((e) => e.data && loginKey(e.data) === key)) return { duplicate: true };
+  const id = crypto.randomUUID();
+  const blob = await C.encryptEntry(state.vaultKey, id, clean);
+  await post('/api/entries', { id, blob, kind: 'login' });
+  const entry = { id, revision: 1, data: clean };
+  state.logins.push(entry);
+  return { id, entry };
+}
+
+export async function updateLogin(entry, changes) {
+  const next = applyLoginEdit(entry.data, changes);
+  const blob = await C.encryptEntry(state.vaultKey, entry.id, next);
+  const r = await put(`/api/entries/${entry.id}`, { blob, revision: entry.revision });
+  entry.revision = r.revision;
+  entry.data = next;
 }
 
 /**
@@ -193,7 +244,7 @@ export async function exportBackup() {
     note: 'Encrypted. Requires the master password that was active at export time.',
     kdf: v.kdf,
     wrappedKey: v.wrappedKey,
-    entries: v.entries.map((e) => ({ id: e.id, blob: e.blob })),
+    entries: v.entries.map((e) => ({ id: e.id, kind: e.kind || 'totp', blob: e.blob })),
   };
 }
 
@@ -212,7 +263,8 @@ export async function readBackup(backup, password) {
   const errors = [];
   for (const e of backup.entries || []) {
     try {
-      entries.push(normalizeEntry(await C.decryptEntry(key, e.id, e.blob)));
+      const raw = await C.decryptEntry(key, e.id, e.blob);
+      entries.push(raw.type === 'login' ? normalizeLogin(raw) : normalizeEntry(raw));
     } catch {
       errors.push(t('backup.corrupt', { id: String(e.id).slice(0, 8) }));
     }
@@ -220,18 +272,22 @@ export async function readBackup(backup, password) {
   return { entries, errors };
 }
 
+/** Imports 2FA codes and/or logins; stops adding a kind once its limit is reached. */
 export async function importMany(list) {
   let added = 0;
   let dup = 0;
   let skipped = 0;
+  const full = new Set();
   for (const data of list) {
-    if (skipped) { skipped++; continue; }
+    const kind = data.type === 'login' ? 'login' : 'totp';
+    if (full.has(kind)) { skipped++; continue; }
     try {
-      const r = await addEntry(data);
+      const r = kind === 'login' ? await addLogin(data) : await addEntry(data);
       if (r.duplicate) dup++;
       else added++;
     } catch (e) {
-      if (!(e instanceof ApiError) || e.code !== 'entry_limit') throw e;
+      if (!(e instanceof ApiError) || (e.code !== 'entry_limit' && e.code !== 'password_limit')) throw e;
+      full.add(kind);
       skipped++;
     }
   }

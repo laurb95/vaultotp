@@ -1,0 +1,111 @@
+# Security review and penetration test
+
+**Date:** 2026-12-01 · **Version:** VaultOTP with password manager (schema v3)
+**Type:** white-box review + automated penetration tests against a running
+instance. **Performed by:** the development team (not an independent auditor —
+see [Limits](#limits-of-this-review)).
+
+## Summary
+
+All attacks in scope failed after the fixes below. Every attack is kept as an
+automated regression test, so a future change that re-opens a hole fails CI:
+
+| Suite | What it attacks | Tests |
+|---|---|---|
+| `test/pentest.test.js` | Server: WebAuthn, sessions, access control, injection, CSRF/CORS, headers, static files, recovery, abuse/DoS | 37 |
+| `e2e/pentest.js` | Browser (Chrome): DOM XSS, Trusted Types, storage, DOM after lock, bfcache, clickjacking, tab-nabbing | 11 steps |
+| `test/*.test.js` (others) | Crypto (RFC test vectors, Argon2id reference), password manager, API, i18n | 65 |
+| `e2e/run.js`, `e2e/hosted.js` | Full user flows incl. plaintext checks on the API and on the SQLite file | 42 steps |
+
+Run them: `npm test && npm run test:e2e` (CI runs both on every push).
+
+## Findings
+
+| # | Severity | Finding | Status |
+|---|---|---|---|
+| 1 | Medium | No Trusted Types: a future DOM-XSS bug would have no second line of defence | **Fixed**: CSP `require-trusted-types-for 'script'; trusted-types 'none'` — any string→HTML/script sink throws (verified in Chrome) |
+| 2 | Medium | Master password strength was a character-class heuristic (`Parola2024!!` passed) | **Fixed**: zxcvbn-ts estimate, score 4 (≥ 10¹⁰ guesses) and ≥ 12 characters required for new master passwords; app-specific words penalised |
+| 3 | Medium | IPv6 rate limiting per address: one client with a /64 could rotate addresses and bypass all limits | **Fixed**: rate-limit key = IPv6 /64 (IPv4 per address) |
+| 4 | Medium | Key-rotation endpoint accepted 32 MiB bodies under the general rate limit (bandwidth/CPU DoS by any logged-in user) | **Fixed**: 16 MiB, 5 requests / 15 min |
+| 5 | Medium | Security event log unbounded per user: a user could fill the disk by adding/deleting items | **Fixed**: capped at 1000 events per user (plus age-based purge) |
+| 6 | Low | HTML shell cacheable; a page restored from the back-forward cache could show a previously unlocked vault | **Fixed**: `Cache-Control: no-store` on HTML; vault locked and DOM cleared on `pagehide` |
+| 7 | Low | No server-side timeouts (slowloris) when reached without the reverse proxy | **Fixed**: connection/request timeouts 30 s, keep-alive 10 s |
+| 8 | Info | After account deletion, old (encrypted) pages could linger in the SQLite WAL | **Fixed**: WAL checkpoint on deletion; `secure_delete` already on |
+| 9 | Info | Pentest test for `eval` cannot be proven from DevTools (Chrome exempts injected code from the CSP eval check) | Covered instead by asserting the CSP has no `'unsafe-eval'` / `'unsafe-inline'` / wildcards |
+
+## What was tested (all attacks fail)
+
+**Authentication (WebAuthn), with a software authenticator producing real signatures**
+replay of a captured assertion · assertion for a different challenge · phishing
+(other origin, look-alike subdomain, http, other RP ID) · missing user
+verification (login and registration) · cloned authenticator (counter going
+backwards) · registration response used as login · victim credential ID with
+attacker signature · mismatching user handle · PRF secrets pushed by a client
+(discarded, never stored) · re-auth assertion from another user or redeemed by
+another session.
+
+**Sessions** cookie flags (`__Host-`, HttpOnly, Secure, SameSite=Strict, no
+Domain) · 256-bit token, only SHA-256 stored · session fixation · forged/oversized
+tokens · logout invalidates server-side · stale session cannot perform sensitive
+actions (account deletion, recovery code, key rotation, adding a passkey).
+
+**Access control** user B cannot read, update, delete, rotate or attach passkeys
+to user A's data · free-tier limits hold under 12 concurrent requests and with
+spoofed item kinds.
+
+**Input** SQL injection in every path/body parameter · prototype pollution ·
+malformed/oversized JSON without stack traces · non-ciphertext rejected (server
+cannot store plaintext secrets by mistake) · KDF downgrade at vault creation.
+
+**Web** CSRF (foreign Origin, `null` Origin, `Sec-Fetch-Site`, form content
+types) · no CORS · security headers on every response type · path traversal
+(8 encodings) and dotfiles/source maps/listings over a real socket ·
+unknown methods/routes.
+
+**Abuse** recovery-code brute force (rate limited; 160-bit code) · old recovery
+code dead after use · sign-up flooding · rotation flooding · event-log flooding ·
+IPv6 address rotation.
+
+**Browser** XSS through malicious otpauth QR codes, search, every login field,
+CSV import, passkey name and activity log · Trusted Types blocks
+`innerHTML`/`insertAdjacentHTML`/script injection · only http(s) links rendered,
+`javascript:` refused · external links `noopener noreferrer` · no secrets in
+cookies readable by JS, localStorage, sessionStorage, IndexedDB, Cache Storage or
+service workers · no secret in the DOM after locking · back-forward cache does
+not restore the vault · the app refuses to render in a foreign frame.
+
+**Crypto review** Argon2id 64 MiB/t=3/p=4 checked against the reference
+implementation · client refuses KDF parameters below that floor · HKDF-separated
+keys for password and PRF unlock · AES-256-GCM with random 96-bit IVs; entries
+bound to their ID (AAD) and the encrypted type checked against the server's
+plaintext kind (tampering → entry shown as unreadable) · vault key is a
+non-extractable WebCrypto key · new vault key and full re-encryption on every
+master-password change · recovery code 160-bit, stored hashed, rotated on use ·
+EFF wordlist verified against its published SHA-256 · generator uses rejection
+sampling (no modulo bias) · HIBP sends only a 5-character SHA-1 prefix with
+response padding.
+
+## Accepted risks (by design, documented to users)
+
+| Risk | Why accepted / mitigation |
+|---|---|
+| A malicious **server operator** could serve modified JavaScript | Inherent to every web vault. Mitigation: open source, deterministic build, `/build-manifest.json` hashes comparable with CI artifacts. |
+| **Malware** on an unlocked device can read what is on screen / in memory | Out of scope for any password manager. Auto-lock, clipboard clearing, re-prompt reduce exposure. |
+| A **stolen session** (HttpOnly, SameSite=Strict, TLS make this hard) could delete items without re-auth | Re-auth on every delete would hurt usability; encrypted backups restore. Account deletion and key/passkey changes do require re-auth. |
+| Whoever controls the **database** could roll an item back to an older ciphertext | Needs a signed vault index; planned, not in v1. |
+| Passkeys use **attestation "none"** | Required to support synced passkeys (iCloud, Google). |
+| Forgotten master password = **data loss** | Consequence of zero-knowledge; explained at vault creation and in Help. |
+| **Enrollment links** printed to the server console end up in container logs | Single use, 15–30 min validity, private mode only. |
+
+## Limits of this review
+
+- Performed by the same team that wrote the code. **Before relying on the public
+  instance for many users, commission an independent penetration test /
+  cryptographic review.**
+- The Docker images and the Caddy configuration were not executed in the review
+  environment; TLS, firewall (nftables) and WireGuard must be verified on the
+  real server (`nmap` from outside the VPN, SSL Labs for the public instance).
+- Browser tests ran on Chromium only (Firefox and Safari not automated); real
+  phones and hardware security keys were not tested.
+- HIBP requests could not be made from the test environment; the client is
+  tested against a stub that checks exactly what would be sent.

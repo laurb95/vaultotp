@@ -4,6 +4,8 @@
 (și înainte de autentificare). Ghidul descrie ce face aplicația astăzi.
 
 - [Cum funcționează](#cum-funcționează)
+- [Managerul de parole](#managerul-de-parole)
+- [Cerințe pentru parola master](#cerințe-pentru-parola-master)
 - [Conectarea unui dispozitiv nou](#conectarea-unui-dispozitiv-nou)
 - [Am uitat parola master](#am-uitat-parola-master)
 - [Am pierdut passkey-ul sau telefonul](#am-pierdut-passkey-ul-sau-telefonul)
@@ -25,8 +27,37 @@ Ai două chei, cu roluri diferite:
 | **Parola master** | **seiful** (codurile 2FA) | doar la tine; nu e trimisă niciodată la server |
 
 Browserul derivă din parola master o cheie (Argon2id), care deschide o cheie
-aleatoare a seifului, cu care e criptată fiecare intrare 2FA (AES-256-GCM).
+aleatoare a seifului, cu care e criptat fiecare cod 2FA și fiecare parolă (AES-256-GCM).
 Serverul stochează doar date criptate. Modelul complet de securitate e în README.
+
+## Managerul de parole
+
+Tab-ul **Parole** păstrează conturi — nume, utilizator, parolă, linkuri (doar
+http/https), notițe — criptate în browser ca și codurile 2FA. Codurile 2FA rămân
+în tab-ul lor și nu se atașează la conturi, intenționat: cine ar afla doar parola
+master nu ar găsi ambii factori în același loc.
+
+| Funcție | Detalii |
+|---|---|
+| Generator | Fraze EFF (3–10 cuvinte; 5 cuvinte ≈ 64 de biți) sau parole aleatoare (8–64 de caractere, seturi alese, opțional fără caractere asemănătoare). Aleator uniform din `crypto.getRandomValues`, cu rejection sampling. |
+| Copiere | Utilizator / parolă / link dintr-o atingere; clipboard-ul se golește după 30 s. |
+| Cere parola master | Per element: parola se afișează sau se copiază doar după reintroducerea parolei master. |
+| Istoric | Parolele anterioare (ultimele 10), criptate împreună cu elementul. |
+| Raport de sănătate | Slabe (scor zxcvbn < 3), reutilizate, mai vechi de un an — calculat în browser. |
+| Verificare breșe (opțională, oprită implicit) | API-ul Have I Been Pwned: se trimit doar primele 5 caractere hex din hash-ul SHA-1, cu padding la răspuns. Se activează din Setări → Preferințe. Operatorul o poate dezactiva complet cu `HIBP_ENABLED=false` (o scoate și din CSP). |
+| Import | Exporturi CSV din Chrome/Edge/Brave, Firefox, Safari, Bitwarden, 1Password (Setări → Backup). Procesat în browser; șterge apoi CSV-ul necriptat. Secretele 2FA din CSV nu se atașează la conturi. |
+| Limite | Plan gratuit: `PASSWORD_LIMIT` (20 pe otp.bbutech.ro). `PASSWORD_LIMIT=0` dezactivează managerul de parole pe o instanță. |
+
+Nu există încă o extensie de completare automată în browser: folosește copiere/lipire.
+
+## Cerințe pentru parola master
+
+Dacă baza de date a serverului ar fi furată, parola master e singurul lucru care
+protejează seiful împotriva ghicirii offline. Parolele master noi trebuie să aibă
+minimum 12 caractere **și** scorul zxcvbn 4 (≥ 10¹⁰ încercări estimate). Cuvintele
+comune, tiparele de tastatură, datele și cuvintele legate de aplicație (vaultotp,
+bbutech, parola…) sunt penalizate. Cel mai simplu: 4–5 cuvinte fără legătură, de
+exemplu din generatorul de fraze.
 
 ## Conectarea unui dispozitiv nou
 
@@ -122,7 +153,7 @@ pentru passkey-ul cu care ești conectat (confirmi parola master, atingi passkey
 
 | Acțiune | Unde | Observații |
 |---|---|---|
-| Export criptat | Setări → Backup | JSON; se deschide doar cu parola master activă la export |
+| Export criptat | Setări → Backup | JSON cu coduri 2FA și parole; se deschide doar cu parola master activă la export |
 | Import | Setări → Backup | backup VaultOTP, fișier text cu linkuri `otpauth://` sau exportul Google Authenticator (`otpauth-migration://`); duplicatele sunt ignorate |
 | Adăugare cont | **+** | cameră, imagine QR, link lipit sau secretul Base32 tastat |
 

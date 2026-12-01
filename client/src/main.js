@@ -8,10 +8,13 @@ import { parseAny, toOtpauth } from './otpauth.js';
 import { scanFile, startCamera } from './qr.js';
 import { viewHelp } from './help.js';
 import { t, LANGS, getLang, setLang, locale } from './i18n.js';
+import { passwordsList, newLoginDialog, healthDialog, strengthMeter } from './passwords.js';
+import { estimate, MASTER_MIN_LENGTH, MASTER_MIN_SCORE } from './strength.js';
+import { loginsFromCsv } from './csv.js';
 
 // ------------------------------------------------------------------ prefs (non-sensitive)
 const prefs = (() => {
-  const defaults = { autoLockMin: 5, clearClipboard: true };
+  const defaults = { autoLockMin: 5, clearClipboard: true, tab: 'codes', hibp: false };
   try {
     return { ...defaults, ...JSON.parse(localStorage.getItem('vaultotp.prefs') || '{}') };
   } catch {
@@ -68,6 +71,17 @@ function lockNow(msg) {
   route();
 }
 
+// Leaving the page (navigation, tab discard, back-forward cache): drop the key and
+// the decrypted DOM so a restored page never shows secrets.
+addEventListener('pagehide', () => {
+  if (!V.isUnlocked()) return;
+  stopTicker();
+  V.lock();
+  document.querySelectorAll('dialog').forEach((d) => d.remove());
+  document.getElementById('app')?.replaceChildren();
+});
+addEventListener('pageshow', (e) => { if (e.persisted) route(); });
+
 setUnauthenticatedHandler(() => {
   stopTicker();
   V.lock();
@@ -77,7 +91,7 @@ setUnauthenticatedHandler(() => {
 
 // ------------------------------------------------------------------ routing
 let setupToken = null;
-let status = { registration: 'token', entryLimit: 1000, links: {} };
+let status = { registration: 'token', entryLimit: 1000, passwordLimit: 1000, hibp: false, links: {} };
 const isFreeTier = () => status.entryLimit < 1000;
 
 async function route() {
@@ -318,30 +332,22 @@ function viewLogin() {
   mount(shell(brand(open ? t('login.subOpen') : t('login.subPrivate')), pitch, card, footer()));
 }
 
-function strength(pw) {
-  let score = 0;
-  if (pw.length >= 12) score++;
-  if (pw.length >= 16) score++;
-  if (pw.length >= 20) score++;
-  if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) score++;
-  if (/\d/.test(pw)) score++;
-  if (/[^A-Za-z0-9]/.test(pw)) score++;
-  return Math.min(4, Math.floor(score * 4 / 6));
-}
-
+/**
+ * New master password + confirmation. Policy: ≥ 12 characters and zxcvbn score 4
+ * (≥ 10^10 estimated guesses): if the server's database leaks, the master
+ * password is the only thing protecting the vault against offline guessing.
+ */
 function passwordPair(autocomplete = 'new-password') {
-  const a = h('input', { type: 'password', autocomplete, minlength: 12, required: true, autofocus: true });
-  const b = h('input', { type: 'password', autocomplete, minlength: 12, required: true });
-  const meter = h('div', { class: 'meter' }, h('span'));
+  const a = h('input', { type: 'password', autocomplete, minlength: MASTER_MIN_LENGTH, required: true, autofocus: true });
+  const b = h('input', { type: 'password', autocomplete, minlength: MASTER_MIN_LENGTH, required: true });
+  const meter = strengthMeter(a);
   const label = h('small', { class: 'muted' }, t('pw.hint'));
-  a.addEventListener('input', () => {
-    const s = strength(a.value);
-    meter.firstChild.style.width = `${(s / 4) * 100}%`;
-    meter.dataset.level = String(s);
-  });
-  const check = () => {
-    if (a.value.length < 12) throw new Error(t('pw.tooShort'));
+  const check = async () => {
+    if (a.value.length < MASTER_MIN_LENGTH) throw new Error(t('pw.tooShort'));
     if (a.value !== b.value) throw new Error(t('pw.mismatch'));
+    let r;
+    try { r = await estimate(a.value); } catch { throw new Error(t('pw.estimatorFailed')); }
+    if (r.score < MASTER_MIN_SCORE) throw new Error(t('pw.tooWeak'));
     return a.value;
   };
   return { a, b, meter, label, check };
@@ -354,7 +360,7 @@ function viewInit() {
   const form = h('form', { class: 'card stack', onsubmit: async (e) => {
     e.preventDefault();
     let value;
-    try { value = pw.check(); } catch (err) { return toast(err.message, 'error'); }
+    try { value = await pw.check(); } catch (err) { return toast(err.message, 'error'); }
     await busy(btn, t('init.deriving'), async () => {
       try {
         await V.initVault(value);
@@ -433,15 +439,34 @@ function ring() {
   return { el, progress };
 }
 
+const pmEnabled = () => status.passwordLimit > 0;
+
 function viewVault() {
   redraw = viewVault;
+  if (!pmEnabled()) prefs.tab = 'codes';
+  const onPasswords = () => prefs.tab === 'passwords';
   const search = h('input', { type: 'search', placeholder: t('common.search'), 'aria-label': t('common.search'), autocomplete: 'off', enterkeyhint: 'search' });
   const list = h('ul', { class: 'entries', 'aria-live': 'off' });
   const quota = h('span', { class: 'quota', title: t('vault.quotaTitle') });
-  const openAdd = () => (V.state.entries.length >= status.entryLimit ? limitDialog() : addDialog().then(render));
+  const ctx = { status, prefs, copy, report, limitDialog };
+  const renderPasswords = passwordsList(list, ctx, () => render());
+  const openAdd = () => {
+    if (onPasswords()) {
+      if (V.state.logins.length >= status.passwordLimit) return limitDialog('login');
+      return newLoginDialog(ctx).then(render);
+    }
+    return V.state.entries.length >= status.entryLimit ? limitDialog() : addDialog().then(render);
+  };
+  const tabBtn = (tab, label) => h('button', { type: 'button', role: 'tab', class: 'tab', 'aria-selected': String(prefs.tab === tab), onclick: () => {
+    if (prefs.tab === tab) return;
+    prefs.tab = tab; savePrefs(); viewVault();
+  } }, label);
+  const tabs = pmEnabled() ? h('div', { class: 'tabs', role: 'tablist' },
+    tabBtn('codes', t('tabs.codes')), tabBtn('passwords', t('tabs.passwords')),
+    onPasswords() ? h('button', { type: 'button', class: 'ghost small health', onclick: () => healthDialog(ctx).then(render) }, icon('shield'), h('span', {}, t('health.button'))) : null) : null;
   const iconBtn = (name, label, onclick) => h('button', { class: 'ghost iconbtn', type: 'button', 'aria-label': label, title: label, onclick }, icon(name), h('span', { class: 'lbl' }, label));
   const header = h('header', { class: 'topbar vault-bar' },
-    h('div', { class: 'title' }, h('div', { class: 'logo small', 'aria-hidden': 'true' }, '◆'), h('h1', {}, t('app.name')), isFreeTier() ? quota : null),
+    h('div', { class: 'title' }, h('div', { class: 'logo small', 'aria-hidden': 'true' }, '◆'), h('h1', {}, t('app.name')), quota),
     h('div', { class: 'search' }, icon('search'), search),
     h('div', { class: 'actions' },
       h('button', { class: 'primary add-inline', type: 'button', onclick: openAdd }, icon('plus'), h('span', {}, t('common.add'))),
@@ -450,17 +475,25 @@ function viewVault() {
       iconBtn('lock', t('common.lock'), () => lockNow()),
     ),
   );
-  const fab = h('button', { class: 'fab primary', type: 'button', 'aria-label': t('vault.addAccount'), onclick: openAdd }, icon('plus'));
+  const fab = h('button', { class: 'fab primary', type: 'button', 'aria-label': onPasswords() ? t('pm.addTitle') : t('vault.addAccount'), onclick: openAdd }, icon('plus'));
 
   const cards = new Map(); // entry -> { codeEl, ring, secEl, counter }
   const nameOf = (e) => e.data.issuer || e.data.label;
 
   function render() {
-    const used = V.state.entries.length;
-    quota.textContent = `${used}/${status.entryLimit}`;
-    quota.classList.toggle('full', used >= status.entryLimit);
-    const q = search.value.trim().toLowerCase();
+    const used = onPasswords() ? V.state.logins.length : V.state.entries.length;
+    const limit = onPasswords() ? status.passwordLimit : status.entryLimit;
+    quota.textContent = `${used}/${limit}`;
+    quota.classList.toggle('full', used >= limit);
+    quota.classList.toggle('hidden', limit >= 1000);
     cards.clear();
+    if (onPasswords()) {
+      list.classList.add('pwlist');
+      renderPasswords(search.value);
+      return;
+    }
+    list.classList.remove('pwlist');
+    const q = search.value.trim().toLowerCase();
     const coll = getLang();
     const items = V.state.entries
       .filter((e) => !q || (e.data && `${e.data.issuer} ${e.data.label}`.toLowerCase().includes(q)))
@@ -525,7 +558,7 @@ function viewVault() {
   search.addEventListener('input', render);
   stopTicker();
   ticker = setInterval(() => { if (V.isUnlocked()) tick(); }, 1000);
-  mount(h('div', { class: 'vault' }, header, list, fab));
+  mount(h('div', { class: 'vault' }, header, tabs, list, fab));
   render();
 }
 
@@ -557,9 +590,9 @@ function entryForm(initial, onSave) {
   );
 }
 
-function limitDialog() {
+function limitDialog(kind = 'totp') {
   return modal(t('limit.title'), (close) => h('div', { class: 'stack' },
-    h('p', {}, t('limit.text', { limit: status.entryLimit })),
+    h('p', {}, kind === 'login' ? t('limit.textPw', { limit: status.passwordLimit }) : t('limit.text', { limit: status.entryLimit })),
     h('p', { class: 'muted' }, t('limit.hint')),
     h('div', { class: 'row end wrap' },
       status.links?.source ? h('a', { class: 'btnlink ghost', href: status.links.source, target: '_blank', rel: 'noopener noreferrer' }, t('limit.selfHost')) : null,
@@ -764,7 +797,7 @@ async function viewSettings() {
   const pwForm = h('form', { class: 'stack', onsubmit: async (e) => {
     e.preventDefault();
     let value;
-    try { value = pwNew.check(); } catch (err) { return toast(err.message, 'error'); }
+    try { value = await pwNew.check(); } catch (err) { return toast(err.message, 'error'); }
     if (!(await confirmModal(t('set.changePwTitle'), t('set.changePwText'), { ok: t('common.continue') }))) return;
     await busy(pwBtn, t('set.reencrypting'), async () => {
       try {
@@ -781,7 +814,7 @@ async function viewSettings() {
     pwBtn,
   );
 
-  const importFile = h('input', { type: 'file', accept: '.json,.txt,application/json,text/plain', class: 'hidden' });
+  const importFile = h('input', { type: 'file', accept: '.json,.txt,.csv,application/json,text/plain,text/csv', class: 'hidden' });
   importFile.addEventListener('change', async () => {
     const f = importFile.files?.[0];
     importFile.value = '';
@@ -791,10 +824,16 @@ async function viewSettings() {
       let parsed = null;
       try { parsed = JSON.parse(text); } catch { /* not JSON */ }
       let result;
+      const csv = !parsed && /(^|\n)[^\n]*password/i.test(text.split('\n')[0]) ? loginsFromCsv(text) : null;
       if (parsed?.format === 'vaultotp-backup') {
         const pw = await passwordModal(t('set.importBackupTitle'), t('set.importBackupText'));
         if (!pw) return;
         result = await V.readBackup(parsed, pw);
+      } else if (csv?.recognized) {
+        if (!pmEnabled()) return toast(t('pm.disabled'), 'error');
+        if (!(await confirmModal(t('csv.title'), t('csv.text', { n: csv.logins.length }), { ok: t('add.import') }))) return;
+        result = { entries: csv.logins.map((l) => ({ ...l, type: 'login' })), errors: [] };
+        if (csv.withTotp) toast(t('csv.totpSkipped', { n: csv.withTotp }));
       } else {
         result = parseAny(text);
       }
@@ -807,6 +846,8 @@ async function viewSettings() {
   autoLock.addEventListener('change', () => { prefs.autoLockMin = Number(autoLock.value); savePrefs(); });
   const clearClip = h('input', { type: 'checkbox', checked: prefs.clearClipboard });
   clearClip.addEventListener('change', () => { prefs.clearClipboard = clearClip.checked; savePrefs(); });
+  const hibpBox = h('input', { type: 'checkbox', checked: prefs.hibp });
+  hibpBox.addEventListener('change', () => { prefs.hibp = hibpBox.checked; savePrefs(); });
   const langSel = h('select', { 'aria-label': t('common.language') }, Object.entries(LANGS).map(([code, name]) => h('option', { value: code, selected: code === getLang() }, name)));
   langSel.addEventListener('change', () => { setLang(langSel.value); viewSettings(); });
 
@@ -840,9 +881,11 @@ async function viewSettings() {
     h('section', { class: 'card stack' }, h('h2', {}, t('set.preferences')),
       h('label', { class: 'setting' }, h('span', {}, t('common.language')), langSel),
       h('label', { class: 'setting' }, h('span', {}, t('set.autoLock')), autoLock),
-      h('label', { class: 'setting' }, h('span', {}, t('set.clearClip')), clearClip)),
+      h('label', { class: 'setting' }, h('span', {}, t('set.clearClip')), clearClip),
+      status.hibp && pmEnabled() ? h('label', { class: 'setting' }, h('span', {}, t('set.hibp'), h('br'), h('small', { class: 'muted' }, t('set.hibpHint'))), hibpBox) : null),
     h('section', { class: 'card stack' }, h('h2', {}, t('set.account')),
       isFreeTier() ? h('p', { class: 'muted small' }, t('set.freePlan', { used: V.state.entries.length, limit: status.entryLimit })) : null,
+      pmEnabled() && status.passwordLimit < 1000 ? h('p', { class: 'muted small' }, t('set.freePlanPw', { used: V.state.logins.length, limit: status.passwordLimit })) : null,
       h('div', { class: 'row wrap' },
         h('button', { type: 'button', class: 'ghost', onclick: regenRecovery }, t('set.newRc')),
         h('button', { type: 'button', class: 'danger', onclick: deleteAccount }, t('set.deleteAcc')),

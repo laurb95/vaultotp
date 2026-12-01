@@ -4,6 +4,8 @@
 (also before you sign in). This guide describes what the app does today.
 
 - [How it works](#how-it-works)
+- [Password manager](#password-manager)
+- [Master password requirements](#master-password-requirements)
 - [Signing in on a new device](#signing-in-on-a-new-device)
 - [I forgot my master password](#i-forgot-my-master-password)
 - [I lost my passkey or phone](#i-lost-my-passkey-or-phone)
@@ -25,8 +27,37 @@ You have two keys with different jobs:
 | **Master password** | your **vault** (the 2FA codes) | only in your head; never sent to the server |
 
 The browser derives a key from the master password (Argon2id), which unlocks a
-random vault key, which encrypts every 2FA entry (AES-256-GCM). The server
+random vault key, which encrypts every 2FA code and every password (AES-256-GCM). The server
 stores only ciphertext. See the README for the full security model.
+
+## Password manager
+
+The **Passwords** tab stores logins — name, username, password, links (http/https
+only), notes — encrypted in the browser like the 2FA codes. 2FA codes stay in
+their own tab and are not attached to logins, on purpose: knowing the master
+password alone should not hand over both factors in one place.
+
+| Feature | Details |
+|---|---|
+| Generator | EFF passphrases (3–10 words; 5 words ≈ 64 bits) or random passwords (8–64 characters, chosen sets, optional look-alike avoidance). Uniform randomness from `crypto.getRandomValues` with rejection sampling. |
+| Copy | Username / password / link in one tap; clipboard cleared after 30 s. |
+| Ask for master password | Per item: the password is shown or copied only after re-entering the master password. |
+| History | Previous passwords (last 10), encrypted with the item. |
+| Health report | Weak (zxcvbn score < 3), reused, older than a year — computed in the browser. |
+| Breach check (optional, off by default) | Have I Been Pwned range API: only the first 5 hex characters of the SHA-1 hash are sent, with response padding. Enable in Settings → Preferences. Operators can disable it entirely with `HIBP_ENABLED=false` (also removes it from the CSP). |
+| Import | CSV exports from Chrome/Edge/Brave, Firefox, Safari, Bitwarden, 1Password (Settings → Backup). Parsed in the browser; delete the unencrypted CSV afterwards. 2FA secrets in the CSV are not attached to logins. |
+| Limits | Free tier: `PASSWORD_LIMIT` (20 on otp.bbutech.ro). `PASSWORD_LIMIT=0` disables the password manager on an instance. |
+
+There is no browser autofill extension yet: use copy/paste.
+
+## Master password requirements
+
+If the server database were stolen, the master password is the only thing
+protecting the vault against offline guessing. New master passwords must be at
+least 12 characters **and** reach zxcvbn score 4 (≥ 10¹⁰ estimated guesses).
+Common words, keyboard patterns, dates and app-related words (vaultotp, bbutech,
+parola…) are penalised. Easiest: 4–5 unrelated words, e.g. from the passphrase
+generator.
 
 ## Signing in on a new device
 
@@ -123,7 +154,7 @@ passkey you are signed in with (confirm the master password, touch the passkey).
 
 | Action | Where | Notes |
 |---|---|---|
-| Encrypted export | Settings → Backup | JSON; opens only with the master password active at export time |
+| Encrypted export | Settings → Backup | JSON with 2FA codes and passwords; opens only with the master password active at export time |
 | Import | Settings → Backup | VaultOTP backup, a text file of `otpauth://` links, or a Google Authenticator export (`otpauth-migration://`); duplicates are skipped |
 | Add one account | **+** | camera, QR image, pasted link, or typing the Base32 secret |
 

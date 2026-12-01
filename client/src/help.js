@@ -11,7 +11,7 @@ const b = (s) => h('strong', {}, s);
 const note = (...c) => h('p', { class: 'warn' }, ...c);
 
 const CONTENT = {
-  ro: ({ entryLimit, freeTier, privateMode }) => [
+  ro: ({ entryLimit, freeTier, privateMode, passwordLimit }) => [
     {
       id: 'basics',
       title: 'Cum funcționează, pe scurt',
@@ -19,9 +19,35 @@ const CONTENT = {
         p('Ai două chei, cu roluri diferite:'),
         ul(
           [b('Passkey-ul'), ' (amprentă, Face ID, Windows Hello, PIN sau cheie de securitate) îți deschide ', b('contul'), '.'],
-          [b('Parola master'), ' îți deschide ', b('seiful'), ': codurile 2FA sunt criptate în browser cu o cheie derivată din ea.'],
+          [b('Parola master'), ' îți deschide ', b('seiful'), ': codurile 2FA și parolele sunt criptate în browser cu o cheie derivată din ea.'],
         ),
         p('Parola master nu ajunge niciodată pe server. Pe server sunt doar date criptate, pe care nici noi nu le putem citi.'),
+      ],
+    },
+    {
+      id: 'passwords',
+      title: 'Managerul de parole',
+      body: [
+        p('Tab-ul „Parole” păstrează conturi (nume, utilizator, parolă, linkuri, notițe), criptate în browser exact ca și codurile 2FA. Codurile 2FA rămân separat, în tab-ul lor, intenționat: dacă cineva ar afla parola master, nu le-ar găsi legate de parole.'),
+        ul(
+          [b('Generator:'), ' fraze din lista EFF (5 cuvinte ≈ 64 de biți) sau parole aleatoare de 8–64 de caractere. Recomandat: frazele, ușor de tastat și greu de ghicit.'],
+          [b('Copiere:'), ' utilizatorul și parola se copiază dintr-o atingere; clipboard-ul se golește după 30 de secunde.'],
+          [b('Cere parola master:'), ' pentru conturile importante bifează opțiunea; parola se afișează sau se copiază doar după ce reintroduci parola master.'],
+          [b('Istoric:'), ' la fiecare schimbare, parola veche se păstrează (ultimele 10), criptată.'],
+          [b('Sănătate:'), ' raportul arată parolele slabe, reutilizate sau mai vechi de un an. Analiza se face în browser.'],
+          [b('Parole compromise (opțional):'), ' din Setări → Preferințe poți activa verificarea în Have I Been Pwned. Se trimit doar primele 5 caractere din hash-ul SHA-1 al parolei; parola nu pleacă de pe dispozitiv.'],
+          [b('Import din browser:'), ' exportă parolele ca CSV din Chrome, Edge, Firefox, Safari sau Bitwarden și importă fișierul din Setări → Backup. Șterge apoi fișierul CSV, pentru că e necriptat.'],
+          [b('Linkuri:'), ' se acceptă doar http/https; linkurile javascript: sau data: sunt respinse.'],
+        ),
+        freeTier ? p(`Contul gratuit include ${passwordLimit} parole.`) : null,
+      ],
+    },
+    {
+      id: 'master-policy',
+      title: 'De ce parola master trebuie să fie „foarte puternică”',
+      body: [
+        p('Dacă baza de date a serverului ar fi furată, singurul lucru care îți protejează seiful este parola master: un atacator ar putea încerca parole offline, fără limită. De aceea aplicația acceptă doar parole master estimate la peste 10 miliarde de încercări (scor 4 din 4) și de minimum 12 caractere.'),
+        p('Cea mai simplă cale: 4–5 cuvinte fără legătură între ele, de exemplu generate de generatorul de fraze.'),
       ],
     },
     {
@@ -138,7 +164,7 @@ const CONTENT = {
     },
   ],
 
-  en: ({ entryLimit, freeTier, privateMode }) => [
+  en: ({ entryLimit, freeTier, privateMode, passwordLimit }) => [
     {
       id: 'basics',
       title: 'How it works, in short',
@@ -146,9 +172,35 @@ const CONTENT = {
         p('You have two keys with different jobs:'),
         ul(
           [b('Your passkey'), ' (fingerprint, Face ID, Windows Hello, PIN or a security key) opens your ', b('account'), '.'],
-          [b('Your master password'), ' opens your ', b('vault'), ': the 2FA codes are encrypted in your browser with a key derived from it.'],
+          [b('Your master password'), ' opens your ', b('vault'), ': the 2FA codes and passwords are encrypted in your browser with a key derived from it.'],
         ),
         p('The master password never reaches the server. The server only holds encrypted data that not even we can read.'),
+      ],
+    },
+    {
+      id: 'passwords',
+      title: 'The password manager',
+      body: [
+        p('The “Passwords” tab keeps logins (name, username, password, links, notes), encrypted in your browser exactly like the 2FA codes. The 2FA codes stay in their own tab on purpose: someone who learned your master password would not find them attached to the passwords.'),
+        ul(
+          [b('Generator:'), ' passphrases from the EFF list (5 words ≈ 64 bits) or random passwords of 8–64 characters. Passphrases are recommended: easy to type, hard to guess.'],
+          [b('Copying:'), ' copy the username or password with one tap; the clipboard is cleared after 30 seconds.'],
+          [b('Ask for the master password:'), ' tick it for important accounts; the password is shown or copied only after you re-enter your master password.'],
+          [b('History:'), ' every time you change a password, the old one is kept (last 10), encrypted.'],
+          [b('Health:'), ' the report lists weak, reused and year-old passwords. The analysis runs in your browser.'],
+          [b('Breached passwords (optional):'), ' in Settings → Preferences you can enable the Have I Been Pwned check. Only the first 5 characters of the password’s SHA-1 hash are sent; the password never leaves your device.'],
+          [b('Import from your browser:'), ' export your passwords as CSV from Chrome, Edge, Firefox, Safari or Bitwarden and import the file in Settings → Backup. Delete the CSV afterwards: it is unencrypted.'],
+          [b('Links:'), ' only http/https are accepted; javascript: or data: links are refused.'],
+        ),
+        freeTier ? p(`The free account includes ${passwordLimit} passwords.`) : null,
+      ],
+    },
+    {
+      id: 'master-policy',
+      title: 'Why the master password must be “very strong”',
+      body: [
+        p('If the server’s database were stolen, the only thing protecting your vault is the master password: an attacker could try passwords offline, without limits. That is why the app only accepts master passwords estimated at more than 10 billion guesses (score 4 of 4) and at least 12 characters long.'),
+        p('The easiest way: 4–5 unrelated words, for example from the passphrase generator.'),
       ],
     },
     {
@@ -274,6 +326,7 @@ export function viewHelp({ onBack, open, status, footer }) {
     entryLimit: status.entryLimit,
     freeTier: status.entryLimit < 1000,
     privateMode: status.registration === 'token',
+    passwordLimit: status.passwordLimit,
   };
   const list = (CONTENT[getLang()] || CONTENT.en)(ctx).filter(Boolean);
   const items = list.map((s) => h('details', { class: 'help-item', id: `help-${s.id}`, open: s.id === open },

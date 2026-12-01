@@ -6,6 +6,8 @@ The browser bundle (`client/dist/app.js`) includes:
 |---|---|---|
 | [hash-wasm](https://github.com/Daninet/hash-wasm) (Argon2id) | MIT | Dani Biró |
 | [jsQR](https://github.com/cozmo/jsQR) (QR decoding) | Apache-2.0 | Cosmo Wolfe |
+| [zxcvbn-ts](https://github.com/zxcvbn-ts/zxcvbn) core, language-common, language-en (password strength; separate lazily loaded chunk) | MIT | zxcvbn-ts contributors; based on Dropbox zxcvbn |
+| [EFF Large Wordlist](https://www.eff.org/dice) (`client/src/wordlist-eff.js`, passphrase generator) | CC BY 3.0 US | Electronic Frontier Foundation |
 
 jsQR is distributed under the Apache License, Version 2.0
 (<https://www.apache.org/licenses/LICENSE-2.0>); it is used unmodified.

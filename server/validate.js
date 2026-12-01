@@ -5,10 +5,12 @@ const B64URL = /^[A-Za-z0-9_-]+$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 export const LIMITS = {
-  maxEntries: 1000,
-  maxBlobChars: 8192,
+  maxEntries: 1000,        // hard cap per kind, whatever the config says
+  maxBlobChars: 8192,      // a 2FA code
+  maxLoginBlobChars: 32768, // a login: notes + password history
   maxNameChars: 64,
 };
+export const blobLimit = (kind) => (kind === 'login' ? LIMITS.maxLoginBlobChars : LIMITS.maxBlobChars);
 
 /** "v1.<iv b64url (12 bytes)>.<ciphertext+tag b64url>" */
 export function isCipherBlob(s, maxChars = LIMITS.maxBlobChars) {

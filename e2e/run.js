@@ -122,6 +122,96 @@ try {
   const raw = await page.evaluate(async () => (await fetch('/api/vault')).text());
   for (const s of [SECRET, 'GitHub', 'ACME', 'me@example.com', 'HXDMVJECJJWSRB3HWIZR4IFUGFTMXBOZ']) assert.ok(!raw.includes(s), `plaintext ${s} visible in API`);
 
+  // ---------------------------------------------------------------- password manager
+  const dlg = () => page.locator('dialog').last();
+  const addLogin = async ({ name, username, password, urls, reprompt }) => {
+    await page.locator('.add-inline:visible, .fab:visible').first().click();
+    await dlg().getByLabel('Nume').fill(name);
+    if (username) await dlg().getByLabel('Utilizator / email').fill(username);
+    if (password) await dlg().locator('input[autocomplete="new-password"]').fill(password);
+    if (urls) await dlg().getByLabel('Linkuri (unul pe linie)').fill(urls);
+    if (reprompt) await dlg().getByText('Cere parola master înainte').click();
+    await dlg().getByRole('button', { name: 'Salvează' }).click();
+  };
+  const clip = () => page.evaluate(() => navigator.clipboard.readText());
+
+  step('password manager: empty tab, add a login with the passphrase generator');
+  await page.getByRole('tab', { name: 'Parole' }).click();
+  await page.getByText('Nicio parolă încă').waitFor();
+  await page.locator('.add-inline:visible').click();
+  await dlg().getByLabel('Nume').fill('Bank');
+  await dlg().getByLabel('Utilizator / email').fill('ana@bank.ro');
+  await dlg().getByLabel('Linkuri (unul pe linie)').fill('bank.ro/login');
+  await dlg().getByRole('button', { name: 'Generator' }).click();
+  const generated = (await dlg().locator('output.genout').textContent()).trim();
+  assert.match(generated, /^([A-Z][a-z-]+\d?-){4}[A-Z][a-z-]+\d?$/, `passphrase ${generated}`);
+  await dlg().getByRole('button', { name: 'Folosește' }).click();
+  assert.equal(await dlg().locator('input[autocomplete="new-password"]').inputValue(), generated);
+  await dlg().getByText('Foarte puternică').waitFor({ timeout: 20000 });
+  await dlg().getByRole('button', { name: 'Salvează' }).click();
+  await page.locator('.pw', { hasText: 'Bank' }).waitFor();
+
+  step('copy password and username from the list');
+  await page.getByRole('button', { name: 'Copiază parola pentru Bank' }).click();
+  assert.equal(await clip(), generated);
+  await page.getByRole('button', { name: 'Copiază utilizatorul pentru Bank' }).click();
+  assert.equal(await clip(), 'ana@bank.ro');
+  assert.equal(await page.locator('.pw', { hasText: 'Bank' }).locator('a').getAttribute('href'), 'https://bank.ro/login');
+
+  step('edit the password: the old one goes to history');
+  await page.getByRole('button', { name: 'Deschide Bank' }).click();
+  await dlg().getByRole('button', { name: 'Editează' }).click();
+  await dlg().locator('input[autocomplete="new-password"]').fill('Manual-Changed-Pass-2026!');
+  await dlg().getByRole('button', { name: 'Salvează' }).click();
+  await dlg().getByText('Istoricul parolei (1)').waitFor();
+  await page.keyboard.press('Escape');
+
+  step('reprompt: copying needs the master password; wrong one refused');
+  await addLogin({ name: 'Mail', username: 'ana@mail.ro', password: 'Mail-Secret-2026!x', reprompt: true });
+  await page.locator('.pw', { hasText: 'Mail' }).waitFor();
+  await page.getByRole('button', { name: 'Copiază parola pentru Mail' }).click();
+  await dlg().locator('input[type=password]').fill('wrong password 12345');
+  await dlg().getByRole('button', { name: 'Continuă' }).click();
+  await waitToast(/Parolă master greșită/);
+  await page.evaluate(() => navigator.clipboard.writeText('unchanged'));
+  assert.equal(await clip(), 'unchanged', 'nothing copied without the master password');
+  await page.getByRole('button', { name: 'Copiază parola pentru Mail' }).click();
+  await dlg().locator('input[type=password]').fill(PW1);
+  await dlg().getByRole('button', { name: 'Continuă' }).click();
+  await waitToast(/Parolă copiată/);
+  assert.equal(await clip(), 'Mail-Secret-2026!x');
+
+  step('javascript: links are refused');
+  await addLogin({ name: 'Evil', password: 'x', urls: 'javascript:alert(document.cookie)' });
+  await waitToast(/Link invalid/);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.pw', { hasText: 'Evil' }).count(), 0);
+
+  step('health report: weak + reused detected locally');
+  await addLogin({ name: 'Forum A', username: 'a', password: 'password123' });
+  await page.locator('.pw', { hasText: 'Forum A' }).waitFor();
+  await addLogin({ name: 'Forum B', username: 'b', password: 'password123' });
+  await page.locator('.pw', { hasText: 'Forum B' }).waitFor();
+  await page.getByRole('button', { name: 'Sănătate' }).click();
+  await dlg().getByText('Slabe (2)').waitFor({ timeout: 20000 });
+  assert.ok(await dlg().getByText('Reutilizate (2)').isVisible());
+  await page.keyboard.press('Escape');
+
+  step('CSV import (Chrome export) from Settings');
+  await page.getByRole('button', { name: 'Setări' }).click();
+  await page.locator('input[type=file][accept*=".csv"]').setInputFiles({ name: 'Chrome Passwords.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('name,url,username,password,note\nShop,https://shop.ro/,ana,Shop-Pass-1!,\nCloud,https://cloud.example/,ana@c.ro,"Cl,oud ""Pass"" 2",with note\n') });
+  await dlg().getByRole('button', { name: 'Importă' }).click();
+  await waitToast(/Importate: 2/);
+  await page.getByRole('button', { name: 'Înapoi' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.pw').length === 6);
+
+  step('server and API hold no plaintext of logins');
+  const rawPm = await page.evaluate(async () => (await fetch('/api/vault')).text());
+  for (const s of ['Bank', 'ana@bank.ro', generated, 'Mail-Secret-2026!x', 'Shop-Pass-1!', 'password123']) assert.ok(!rawPm.includes(s), `plaintext ${s} in API`);
+  await page.getByRole('tab', { name: 'Coduri 2FA' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.entry').length === 2);
+
   step('lock; wrong password rejected; correct password unlocks');
   await page.getByRole('button', { name: 'Blochează' }).click();
   await page.getByRole('button', { name: 'Deblochează' }).waitFor();
@@ -164,8 +254,15 @@ try {
   await page.getByRole('button', { name: 'Continuă' }).click();
   await page.getByText('Backup key').waitFor({ timeout: 20000 });
 
-  step('change master password (rotates vault key, clears PRF)');
+  step('master password policy: a guessable new password is refused');
   const fields = page.locator('section', { hasText: 'Parola master' }).locator('input[type=password]');
+  await fields.nth(0).fill(PW1);
+  await fields.nth(1).fill('Parola2024!!');
+  await fields.nth(2).fill('Parola2024!!');
+  await page.getByRole('button', { name: 'Schimbă parola și rotește cheia' }).click();
+  await waitToast(/prea ușor de ghicit/);
+
+  step('change master password (rotates vault key, clears PRF)');
   await fields.nth(0).fill(PW1);
   await fields.nth(1).fill(PW2);
   await fields.nth(2).fill(PW2);
@@ -178,7 +275,8 @@ try {
   const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Export criptat' }).click()]);
   const backup = JSON.parse(fs.readFileSync(await download.path(), 'utf8'));
   assert.equal(backup.format, 'vaultotp-backup');
-  assert.equal(backup.entries.length, 2);
+  assert.equal(backup.entries.length, 8, '2 codes + 6 logins');
+  assert.equal(backup.entries.filter((e) => e.kind === 'login').length, 6);
   assert.ok(!JSON.stringify(backup).includes(SECRET));
 
   step('old password no longer works; new one does');
@@ -193,6 +291,13 @@ try {
   const shown2 = await page.locator('.entry', { hasText: 'GitHub' }).locator('.code').getAttribute('data-raw');
   assert.ok([await expectedCode(SECRET, Date.now() - 1500), await expectedCode(SECRET)].includes(shown2));
 
+  step('logins survive the key rotation (re-encrypted with the new key)');
+  await page.getByRole('tab', { name: 'Parole' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.pw').length === 6);
+  await page.getByRole('button', { name: 'Copiază parola pentru Cloud' }).click();
+  assert.equal(await clip(), 'Cl,oud "Pass" 2');
+  await page.getByRole('tab', { name: 'Coduri 2FA' }).click();
+
   step('edit and delete entry');
   await page.locator('.entry', { hasText: 'ACME' }).getByRole('button', { name: 'Editează' }).click();
   await page.getByPlaceholder('ex. GitHub').fill('ACME Corp');
@@ -205,7 +310,7 @@ try {
 
   step('DB file has no plaintext');
   const dbBytes = Buffer.concat([DB, `${DB}-wal`].filter((f) => fs.existsSync(f)).map((f) => fs.readFileSync(f)));
-  for (const s of [SECRET, 'GitHub', 'me@example.com', PW1, PW2]) assert.ok(!dbBytes.includes(s), `plaintext ${s} in DB`);
+  for (const s of [SECRET, 'GitHub', 'me@example.com', PW1, PW2, 'ana@bank.ro', 'Manual-Changed-Pass-2026!', generated, 'Mail-Secret-2026!x', 'Shop-Pass-1!']) assert.ok(!dbBytes.includes(s), `plaintext ${s} in DB`);
 
   step('no console errors / CSP violations');
   const relevant = consoleErrors.filter((e) => !/Failed to load resource: the server responded with a status of (401|403|409)/.test(e));

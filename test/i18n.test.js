@@ -29,12 +29,14 @@ test('every literal t(\'…\') / I18nError(\'…\') key used in client/src exist
 
 test('every server error code and event type has a translation', () => {
   const server = fs.readFileSync(path.resolve(SRC, '../../server/app.js'), 'utf8');
-  const codes = new Set([...server.matchAll(/fail\(\d+, '(\w+)'\)/g)].map((m) => m[1]));
-  const internal = new Set(['bad_request', 'bad_webauthn_response', 'bad_entry', 'bad_vault_params', 'bad_wrapped_key', 'not_found', 'exists',
+  // Every quoted word inside fail(…) / ev(…) calls, including ternaries.
+  const quoted = (re) => new Set([...server.matchAll(re)].flatMap((m) => [...m[1].matchAll(/'(\w+)'/g)].map((q) => q[1])));
+  const codes = quoted(/fail\(\d+, ([^)]*)\)/g);
+  const internal = new Set(['totp', 'login', 'bad_request', 'bad_webauthn_response', 'bad_entry', 'bad_vault_params', 'bad_wrapped_key', 'not_found', 'exists',
     'credential_exists', 'too_many_entries', 'vault_not_initialized', 'already_initialized', 'setup_required', 'reauth_required']);
   const untranslated = [...codes].filter((c) => !internal.has(c) && !DICT.en[`err.${c}`]);
   assert.deepEqual(untranslated, [], 'user-facing server errors need err.<code>');
-  const events = new Set([...server.matchAll(/ev\(req, [^,]+, '(\w+)'/g)].map((m) => m[1]));
+  const events = new Set([...quoted(/ev\(req, [^,]+, ([^;]*?)\)(?:;|$)/gm)].filter((w) => w.includes('_') || ['login'].includes(w)));
   const script = fs.readFileSync(path.resolve(SRC, '../../scripts/enroll-token.js'), 'utf8');
   for (const m of script.matchAll(/events\.add\([^,]+, '(\w+)'/g)) events.add(m[1]);
   assert.deepEqual([...events].filter((e) => !DICT.en[`ev.${e}`]), []);
