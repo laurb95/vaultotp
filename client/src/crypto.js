@@ -10,6 +10,7 @@
 // leaves the browser.
 import { argon2id } from 'hash-wasm';
 import { bytesToB64url, b64urlToBytes } from './b64.js';
+import { I18nError } from './i18n.js';
 
 const subtle = globalThis.crypto.subtle;
 const enc = new TextEncoder();
@@ -20,6 +21,7 @@ const KDF_BOUNDS = { m: [65536, 1048576], t: [3, 20], p: [1, 16] };
 
 const AAD_VAULT_KEY = enc.encode('vaultotp:vault-key:v1');
 const AAD_PRF_KEY = enc.encode('vaultotp:prf-vault-key:v1');
+const AAD_EMERGENCY_KEY = enc.encode('vaultotp:emergency-vault-key:v1');
 const entryAad = (id) => enc.encode(`vaultotp:entry:v1:${id}`);
 
 export class DecryptError extends Error {}
@@ -107,10 +109,80 @@ async function open(key, blob, aad) {
 
 export const newVaultKeyBytes = () => crypto.getRandomValues(new Uint8Array(32));
 
+// ------------------------------------------------------------------ emergency key
+// Optional offline key that can unwrap the vault key (to set a new master
+// password without losing data). 256 random bits + 24-bit SHA-256 checksum,
+// shown as 56 Crockford base32 characters in 14 groups of 4.
+const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+function crockfordEncode(bytes) {
+  let bits = 0;
+  let value = 0;
+  let out = '';
+  for (const b of bytes) {
+    value = (value << 8) | b;
+    bits += 8;
+    while (bits >= 5) {
+      out += CROCKFORD[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += CROCKFORD[(value << (5 - bits)) & 31];
+  return out;
+}
+
+function crockfordDecode(text) {
+  let bits = 0;
+  let value = 0;
+  const out = [];
+  for (const ch of text) {
+    const i = CROCKFORD.indexOf(ch);
+    if (i < 0) return null;
+    value = (value << 5) | i;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return new Uint8Array(out);
+}
+
+async function checksum3(bytes) {
+  return new Uint8Array(await subtle.digest('SHA-256', bytes)).slice(0, 3);
+}
+
+/** @returns {Promise<{ bytes: Uint8Array, text: string }>} */
+export async function newEmergencyKey() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const full = new Uint8Array(35);
+  full.set(bytes);
+  full.set(await checksum3(bytes), 32);
+  return { bytes, text: crockfordEncode(full).match(/.{4}/g).join('-') };
+}
+
+/** Tolerant of case, spaces, dashes and look-alikes; verifies the checksum. */
+export async function parseEmergencyKey(text) {
+  const clean = String(text || '').toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1').replace(/[^0-9A-Z]/g, '');
+  const full = clean.length === 56 ? crockfordDecode(clean) : null;
+  if (!full || full.length !== 35) throw new I18nError('ek.invalid');
+  const bytes = full.slice(0, 32);
+  const sum = await checksum3(bytes);
+  if (sum.some((b, i) => b !== full[32 + i])) throw new I18nError('ek.typo');
+  return bytes;
+}
+
+export async function kekFromEmergency(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length !== 32) throw new Error('invalid emergency key');
+  return hkdfAesKey(bytes, 'vaultotp:emergency-kek:v1');
+}
+
 export const wrapVaultKey = (kek, raw) => seal(kek, raw, AAD_VAULT_KEY);
 export const unwrapVaultKey = (kek, blob) => open(kek, blob, AAD_VAULT_KEY);
 export const wrapVaultKeyPrf = (kek, raw) => seal(kek, raw, AAD_PRF_KEY);
 export const unwrapVaultKeyPrf = (kek, blob) => open(kek, blob, AAD_PRF_KEY);
+export const wrapVaultKeyEmergency = (kek, raw) => seal(kek, raw, AAD_EMERGENCY_KEY);
+export const unwrapVaultKeyEmergency = (kek, blob) => open(kek, blob, AAD_EMERGENCY_KEY);
 
 /** Import as a non-extractable key: once unlocked, JS can use but not read it. */
 export async function importVaultKey(raw) {

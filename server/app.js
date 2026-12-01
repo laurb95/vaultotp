@@ -558,6 +558,7 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
       kdf: v.kdf,
       wrappedKey: v.wrappedKey,
       keyVersion: v.keyVersion,
+      emergencyWrapped: v.emergencyWrapped ?? null,
       ...limits,
       entries: repo.entries.list(s.user_id).map((e) => ({ id: e.id, kind: e.kind, blob: e.blob, revision: e.revision, updatedAt: e.updated_at })),
     };
@@ -585,10 +586,11 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
   // Big bodies (every entry re-encrypted) → tight rate limit; rotations are rare.
   app.put('/api/vault/key', { bodyLimit: 16 * 1024 * 1024, config: { rateLimit: { max: 5, timeWindow: '15 minutes' } } }, async (req) => {
     const s = requireRecentAuth(req);
-    const { kdf, wrappedKey, keyVersion, entries } = req.body || {};
+    const { kdf, wrappedKey, keyVersion, entries, emergencyWrapped, reason } = req.body || {};
     if (!isKdf(kdf) || !isCipherBlob(wrappedKey, 512) || !Number.isInteger(keyVersion) || !Array.isArray(entries)) {
       fail(400, 'bad_vault_params');
     }
+    if (emergencyWrapped !== undefined && emergencyWrapped !== null && !isCipherBlob(emergencyWrapped, 512)) fail(400, 'bad_vault_params');
     if (entries.length > 2 * LIMITS.maxEntries) fail(400, 'too_many_entries');
     for (const e of entries) {
       if (!e || !isUuid(e.id) || !isCipherBlob(e.blob, LIMITS.maxLoginBlobChars)) fail(400, 'bad_entry');
@@ -603,7 +605,11 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
       const incoming = new Set(entries.map((e) => e.id));
       if (current.size !== incoming.size || [...current].some((id) => !incoming.has(id))) return 'conflict';
       for (const e of entries) repo.entries.rewrite(s.user_id, e.id, e.blob);
-      repo.users.setVault(s.user_id, { kdf, wrappedKey, keyVersion: v.keyVersion + 1 });
+      // A new vault key: wraps of the old one (PRF, emergency) are dropped unless the
+      // client re-wrapped the new key itself (emergency reset issues a new emergency key).
+      const next = { kdf, wrappedKey, keyVersion: v.keyVersion + 1 };
+      if (emergencyWrapped) next.emergencyWrapped = emergencyWrapped;
+      repo.users.setVault(s.user_id, next);
       repo.credentials.clearAllPrf(s.user_id); // old PRF wraps hold the old key
       repo.sessions.removeOthers(s.user_id, s.hash); // sign out other devices
       return 'ok';
@@ -611,8 +617,39 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
     if (result === 'not_initialized') fail(409, 'vault_not_initialized');
     if (result === 'conflict') fail(409, 'conflict');
     if (result === 'bad_entry') fail(400, 'bad_entry');
-    ev(req, s.user_id, 'master_password_changed');
+    ev(req, s.user_id, reason === 'emergency' ? 'master_password_reset_emergency' : 'master_password_changed');
     return { ok: true, keyVersion: keyVersion + 1 };
+  });
+
+  // ---------------------------------------------------------------- emergency key
+  // The client wraps the CURRENT vault key with a key derived from an offline
+  // emergency key; the server only stores the ciphertext.
+  app.put('/api/vault/emergency', async (req) => {
+    const s = requireRecentAuth(req);
+    const { wrappedKey, keyVersion } = req.body || {};
+    if (!isCipherBlob(wrappedKey, 512) || !Number.isInteger(keyVersion)) fail(400, 'bad_vault_params');
+    const ok = repo.transaction(() => {
+      const v = repo.users.vault(s.user_id);
+      if (!v) fail(409, 'vault_not_initialized');
+      if (v.keyVersion !== keyVersion) return false;
+      repo.users.setVault(s.user_id, { ...v, emergencyWrapped: wrappedKey });
+      return true;
+    })();
+    if (!ok) fail(409, 'conflict');
+    ev(req, s.user_id, 'emergency_key_set');
+    return { ok: true };
+  });
+
+  app.delete('/api/vault/emergency', async (req) => {
+    const s = requireRecentAuth(req);
+    repo.transaction(() => {
+      const v = repo.users.vault(s.user_id);
+      if (!v) fail(409, 'vault_not_initialized');
+      const { emergencyWrapped, ...rest } = v;
+      repo.users.setVault(s.user_id, rest);
+    })();
+    ev(req, s.user_id, 'emergency_key_removed');
+    return { ok: true };
   });
 
   // ---------------------------------------------------------------- entries
@@ -633,8 +670,10 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
     return { id, kind, revision: 1 };
   });
 
+  // Overwriting or deleting existing data needs a recent passkey verification, so a
+  // stolen session cookie alone cannot destroy a vault.
   app.put('/api/entries/:id', async (req) => {
-    const s = requireSession(req);
+    const s = requireRecentAuth(req);
     const { id } = req.params;
     const { blob, revision } = req.body || {};
     if (!isUuid(id) || !isCipherBlob(blob, LIMITS.maxLoginBlobChars) || !Number.isInteger(revision)) fail(400, 'bad_entry');
@@ -646,7 +685,7 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
   });
 
   app.delete('/api/entries/:id', async (req) => {
-    const s = requireSession(req);
+    const s = requireRecentAuth(req);
     const { id } = req.params;
     if (!isUuid(id)) fail(400, 'bad_entry');
     const existing = repo.entries.get(s.user_id, id);

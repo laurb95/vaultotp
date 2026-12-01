@@ -256,26 +256,35 @@ function viewRecover() {
 
 /** Shows a recovery code once; resolves when the user confirms they saved it. */
 function viewRecoveryCode(code) {
+  return showSecretOnce(code, { title: 'rc.title', intro: 'rc.intro', warn: 'rc.warn', file: 'rc.file', fileName: 'rc.fileName', label: 'recover.code' });
+}
+
+/** Shows an emergency key once. */
+function viewEmergencyKey(code) {
+  return showSecretOnce(code, { title: 'ek.title', intro: 'ek.intro', warn: 'ek.warn', file: 'ek.file', fileName: 'ek.fileName', label: 'ek.keyLabel' });
+}
+
+function showSecretOnce(code, k) {
   return new Promise((resolve) => {
     const render = () => {
       const saved = h('input', { type: 'checkbox' });
       const cont = h('button', { type: 'button', class: 'primary', disabled: true, onclick: resolve }, t('common.continue'));
       saved.addEventListener('change', () => { cont.disabled = !saved.checked; });
       const download = () => {
-        const url = URL.createObjectURL(new Blob([t('rc.file', { origin: location.origin, code })], { type: 'text/plain' }));
-        const a = h('a', { href: url, download: t('rc.fileName') });
+        const url = URL.createObjectURL(new Blob([t(k.file, { origin: location.origin, code })], { type: 'text/plain' }));
+        const a = h('a', { href: url, download: t(k.fileName) });
         document.body.append(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 10_000);
       };
-      mount(shell(brand(t('rc.title')),
+      mount(shell(brand(t(k.title)),
         h('div', { class: 'card stack' },
-          h('p', {}, t('rc.intro')),
-          h('output', { class: 'recovery', 'aria-label': t('recover.code') }, code.split('-').map((g, i, all) => h('span', {}, i < all.length - 1 ? `${g}-` : g))),
+          h('p', {}, t(k.intro)),
+          h('output', { class: 'recovery', 'aria-label': t(k.label) }, code.split('-').map((g, i, all) => h('span', {}, i < all.length - 1 ? `${g}-` : g))),
           h('div', { class: 'tiles' },
             h('button', { type: 'button', class: 'ghost', onclick: () => copy(code, t('rc.copied')) }, t('common.copy')),
             h('button', { type: 'button', class: 'ghost', onclick: download }, t('rc.download')),
           ),
-          h('p', { class: 'warn' }, t('rc.warn')),
+          h('p', { class: 'warn' }, t(k.warn)),
           h('label', { class: 'check' }, saved, h('span', {}, t('rc.saved'))),
           cont,
         ),
@@ -402,9 +411,46 @@ function viewUnlock() {
     h('label', {}, t('common.masterPassword'), input),
     btn,
     h('button', { type: 'button', class: 'ghost', onclick: logout }, t('common.logout')),
+    h('button', { type: 'button', class: 'linkbtn', onclick: viewEmergencyReset }, t('ek.useButton')),
     h('button', { type: 'button', class: 'linkbtn', onclick: () => openHelp('forgot-password') }, t('unlock.forgot')),
   );
   mount(shell(brand(t('unlock.title')), form, footer()));
+}
+
+/** Forgotten master password + emergency key → new master password, no data lost. */
+function viewEmergencyReset() {
+  redraw = viewEmergencyReset;
+  const key = h('textarea', { rows: 2, autocomplete: 'off', spellcheck: 'false', autocapitalize: 'characters', required: true, placeholder: 'XXXX-XXXX-XXXX-…', 'aria-label': t('ek.keyLabel') });
+  const pw = passwordPair();
+  pw.a.removeAttribute('autofocus');
+  key.setAttribute('autofocus', '');
+  const btn = h('button', { type: 'submit', class: 'primary' }, t('ek.resetButton'));
+  const form = h('form', { class: 'card stack', onsubmit: async (e) => {
+    e.preventDefault();
+    let value;
+    try { value = await pw.check(); } catch (err) { return toast(err.message, 'error'); }
+    await busy(btn, t('ek.resetting'), async () => {
+      try {
+        const next = await V.resetWithEmergencyKey(key.value, value);
+        key.value = '';
+        toast(t('ek.resetDone'));
+        await viewEmergencyKey(next);
+        lastActivity = Date.now();
+        route();
+      } catch (err) {
+        V.lock();
+        report(err);
+      }
+    });
+  } },
+    h('p', {}, t('ek.resetIntro')),
+    h('label', {}, t('ek.keyLabel'), key),
+    h('label', {}, t('set.pwNew'), pw.a), pw.meter, pw.label,
+    h('label', {}, t('set.pwNewConfirm'), pw.b),
+    btn,
+    h('button', { type: 'button', class: 'linkbtn', onclick: viewUnlock }, t('common.back')),
+  );
+  mount(shell(brand(t('ek.resetTitle')), form, footer()));
 }
 
 async function logout() {
@@ -790,6 +836,29 @@ async function viewSettings() {
     } catch (e) { report(e); }
   }
 
+  async function setupEmergency() {
+    const pw = await passwordModal(t('ek.section'), t('ek.confirmPwText'));
+    if (!pw) return;
+    try {
+      const text = await V.setupEmergencyKey(pw);
+      await viewEmergencyKey(text);
+      viewSettings();
+    } catch (e) { report(e); }
+  }
+
+  async function removeEmergency() {
+    if (!(await confirmModal(t('ek.removeTitle'), t('ek.removeText'), { danger: true, ok: t('ek.remove') }))) return;
+    try { await V.removeEmergencyKey(); toast(t('ek.removed')); viewSettings(); } catch (e) { report(e); }
+  }
+
+  const hasEmergency = !!V.state.vault?.emergency;
+  const emergencySection = h('section', { class: 'card stack' }, h('h2', {}, t('ek.section')),
+    h('p', { class: hasEmergency ? 'ok small' : 'muted small' }, hasEmergency ? t('ek.statusOn') : t('ek.statusOff')),
+    h('p', { class: 'muted small' }, t('ek.hint')),
+    h('div', { class: 'row wrap' },
+      h('button', { type: 'button', class: 'ghost', onclick: setupEmergency }, hasEmergency ? t('ek.replace') : t('ek.generate')),
+      hasEmergency ? h('button', { type: 'button', class: 'danger', onclick: removeEmergency }, t('ek.remove')) : null));
+
   const pwCur = h('input', { type: 'password', autocomplete: 'current-password', required: true });
   const pwNew = passwordPair();
   pwNew.a.removeAttribute('autofocus');
@@ -801,10 +870,10 @@ async function viewSettings() {
     if (!(await confirmModal(t('set.changePwTitle'), t('set.changePwText'), { ok: t('common.continue') }))) return;
     await busy(pwBtn, t('set.reencrypting'), async () => {
       try {
-        await V.changePassword(pwCur.value, value);
+        const r = await V.changePassword(pwCur.value, value);
         pwCur.value = ''; pwNew.a.value = ''; pwNew.b.value = '';
-        toast(t('set.pwChanged'));
-        loadPasskeys();
+        toast(r.emergencyCleared ? t('ek.clearedAfterChange') : t('set.pwChanged'), r.emergencyCleared ? 'error' : 'info');
+        viewSettings();
       } catch (err) { report(err); }
     });
   } },
@@ -863,6 +932,7 @@ async function viewSettings() {
       h('div', { class: 'row' }, h('button', { type: 'button', class: 'ghost', onclick: addPasskey }, t('set.addPk'))),
       h('p', { class: 'muted small' }, status.registration === 'token' ? t('set.pkHintPrivate') : t('set.pkHint'))),
     h('section', { class: 'card stack' }, h('h2', {}, t('set.masterPw')), pwForm),
+    emergencySection,
     h('section', { class: 'card stack' }, h('h2', {}, t('set.backup')),
       h('p', { class: 'muted small' }, t('set.backupHint')),
       h('div', { class: 'row wrap' },

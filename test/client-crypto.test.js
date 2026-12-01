@@ -164,3 +164,31 @@ test('PRF path: wrap with PRF-derived KEK', async () => {
   assert.deepEqual(await C.unwrapVaultKeyPrf(await C.kekFromPrf(prf), wrapped), raw);
   await assert.rejects(C.unwrapVaultKeyPrf(await C.kekFromPrf(crypto.getRandomValues(new Uint8Array(32))), wrapped), C.DecryptError);
 });
+
+// --------------------------------------------------------------- emergency key
+test('emergency key: 256-bit, 56 chars in groups of 4, checksum catches typos, tolerant input', async () => {
+  const ek = await C.newEmergencyKey();
+  assert.match(ek.text, /^([0-9A-HJKMNP-TV-Z]{4}-){13}[0-9A-HJKMNP-TV-Z]{4}$/);
+  assert.equal(ek.bytes.length, 32);
+  assert.deepEqual(await C.parseEmergencyKey(ek.text), ek.bytes);
+  assert.deepEqual(await C.parseEmergencyKey(ek.text.toLowerCase().replace(/-/g, ' ')), ek.bytes);
+  // One wrong character → checksum error, not a silent wrong key.
+  const chars = ek.text.split('');
+  const i = chars.findIndex((c) => c !== '-');
+  chars[i] = chars[i] === 'A' ? 'B' : 'A';
+  await assert.rejects(C.parseEmergencyKey(chars.join('')), /typo/);
+  await assert.rejects(C.parseEmergencyKey('ABCD-EFGH'), /not a valid/);
+  const another = await C.newEmergencyKey();
+  assert.notEqual(another.text, ek.text);
+});
+
+test('emergency key wraps the vault key; other keys and other wrap types cannot open it', async () => {
+  const raw = C.newVaultKeyBytes();
+  const ek = await C.newEmergencyKey();
+  const wrapped = await C.wrapVaultKeyEmergency(await C.kekFromEmergency(ek.bytes), raw);
+  assert.deepEqual(await C.unwrapVaultKeyEmergency(await C.kekFromEmergency(await C.parseEmergencyKey(ek.text)), wrapped), raw);
+  const other = await C.newEmergencyKey();
+  await assert.rejects(C.unwrapVaultKeyEmergency(await C.kekFromEmergency(other.bytes), wrapped), C.DecryptError);
+  // Domain separation: the same 32 bytes used as a PRF output cannot open an emergency wrap.
+  await assert.rejects(C.unwrapVaultKeyPrf(await C.kekFromPrf(ek.bytes), wrapped), C.DecryptError);
+});

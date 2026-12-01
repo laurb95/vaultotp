@@ -71,7 +71,7 @@ try {
   assert.ok(await page.getByText('Limita de 5 coduri').isVisible());
   assert.equal(await page.getByText('npm run enroll-token').count(), 0, 'private-mode hint hidden on the public tier');
   await page.getByText('Am uitat parola master').click();
-  assert.ok(await page.getByText('nu poate fi resetată sau recuperată').isVisible());
+  assert.ok(await page.getByText('Nimeni nu poate reseta parola master').isVisible());
   await shot('08-help');
   await page.getByRole('button', { name: 'Înapoi' }).click();
   await page.getByRole('button', { name: 'Creează cont gratuit' }).waitFor();

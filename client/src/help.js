@@ -69,14 +69,15 @@ const CONTENT = {
       id: 'forgot-password',
       title: 'Am uitat parola master',
       body: [
-        note('Parola master nu poate fi resetată sau recuperată, nici de noi. Fără ea, seiful nu poate fi decriptat. Codul de recuperare NU o înlocuiește.'),
+        note('Nimeni nu poate reseta parola master în locul tău, nici noi: seiful e criptat cu ea. Codul de recuperare NU o înlocuiește.'),
         p('Ce poți încerca, în ordine:'),
         ol(
+          [b('Cheia de urgență.'), ' Dacă ți-ai creat-o: pe ecranul „Seif blocat” alegi „Resetează cu cheia de urgență”, o introduci și alegi o parolă master nouă. Toate datele se păstrează și primești o cheie de urgență nouă.'],
           [b('Deblocarea cu passkey.'), ' Dacă ai activat-o și ai încă acel passkey: Deconectare, apoi „Autentificare cu passkey”. Seiful se deschide fără parolă. Mută-ți codurile (Editează → „Copiază URI otpauth”, apoi le adaugi în alt autentificator sau într-un cont nou). Schimbarea parolei master cere în prezent parola veche, deci nu o poți reseta din această stare.'],
           [b('Un backup criptat.'), ' Dacă ai un backup și știi parola care era activă la momentul exportului: creează un cont nou și importă-l din Setări → Backup.'],
           [b('Recuperarea la fiecare serviciu.'), ' Dacă nu ai niciuna dintre variante, codurile sunt pierdute. Folosește codurile de rezervă sau procedura de recuperare a fiecărui serviciu (Google, banca etc.), apoi poți șterge contul VaultOTP și începe din nou.'],
         ),
-        p('Ca să nu ajungi aici: notează parola master offline, într-un loc sigur, și fă periodic un backup criptat.'),
+        p('Ca să nu ajungi aici: creează o cheie de urgență (Setări → Cheie de urgență), notează parola master offline și fă periodic un backup criptat.'),
       ],
     },
     {
@@ -125,9 +126,29 @@ const CONTENT = {
         ul(
           'Se generează o cheie nouă a seifului și toate codurile sunt recriptate.',
           'Celelalte dispozitive sunt deconectate.',
-          'Deblocarea cu passkey trebuie reactivată.',
+          'Deblocarea cu passkey trebuie reactivată, iar cheia de urgență creată din nou.',
           'Backup-urile vechi se deschid în continuare doar cu parola veche: fă un backup nou.',
         ),
+      ],
+    },
+    {
+      id: 'emergency-key',
+      title: 'Cheia de urgență',
+      body: [
+        p('Opțională, dar recomandată. O creezi din Setări → Cheie de urgență, confirmând parola master. Este o cheie aleatoare de 256 de biți, afișată o singură dată (56 de caractere); serverul păstrează doar cheia seifului criptată cu ea.'),
+        ul(
+          'Îți permite să setezi o parolă master nouă dacă o uiți, fără pierdere de date.',
+          'După folosire se înlocuiește automat cu una nouă.',
+          'Schimbarea obișnuită a parolei master o anulează: creează apoi una nouă.',
+          'Pentru a o folosi, cineva trebuie să se poată și autentifica în contul tău (passkey sau cod de recuperare). Păstreaz-o totuși offline, separat de passkey-uri și de codul de recuperare.',
+        ),
+      ],
+    },
+    {
+      id: 'confirmations',
+      title: 'De ce îți cere uneori passkey-ul din nou',
+      body: [
+        p('Pentru acțiunile care pot distruge sau prelua date — editarea sau ștergerea unui element, schimbarea parolei master, passkey-uri, cheia de urgență, ștergerea contului — aplicația cere o confirmare cu passkey dacă ultima e mai veche de 5 minute. Astfel, chiar dacă cineva ar obține o sesiune deschisă, nu poate modifica sau șterge nimic fără dispozitivul tău.'),
       ],
     },
     {
@@ -155,6 +176,7 @@ const CONTENT = {
       title: 'Recomandări',
       body: [
         ul(
+          'O cheie de urgență, păstrată offline.',
           'Cel puțin două passkey-uri (de exemplu telefon + cheie hardware).',
           'Parola master: o frază de 4–5 cuvinte, folosită doar aici, notată offline.',
           'Un backup criptat după fiecare cont nou adăugat.',
@@ -222,14 +244,15 @@ const CONTENT = {
       id: 'forgot-password',
       title: 'I forgot my master password',
       body: [
-        note('The master password cannot be reset or recovered, not even by us. Without it the vault cannot be decrypted. The recovery code does NOT replace it.'),
+        note('Nobody can reset the master password for you, not even us: the vault is encrypted with it. The recovery code does NOT replace it.'),
         p('What you can try, in order:'),
         ol(
+          [b('Your emergency key.'), ' If you created one: on the “Vault locked” screen choose “Reset with emergency key”, enter it and choose a new master password. All data is kept and you get a new emergency key.'],
           [b('Passkey unlock.'), ' If you enabled it and still have that passkey: Sign out, then “Sign in with passkey”. The vault opens without the password. Move your codes out (Edit → “Copy otpauth URI”, then add them to another authenticator or a new account). Changing the master password currently requires the old one, so you cannot reset it from here.'],
           [b('An encrypted backup.'), ' If you have a backup and know the password that was active when you exported it: create a new account and import it in Settings → Backup.'],
           [b('Each service’s own recovery.'), ' If neither applies, the codes are lost. Use the backup codes or recovery process of each service (Google, your bank, etc.), then you can delete the VaultOTP account and start over.'],
         ),
-        p('To avoid this: write the master password down offline in a safe place, and export an encrypted backup regularly.'),
+        p('To avoid this: create an emergency key (Settings → Emergency key), write the master password down offline and export an encrypted backup regularly.'),
       ],
     },
     {
@@ -278,9 +301,29 @@ const CONTENT = {
         ul(
           'A new vault key is generated and every code is re-encrypted.',
           'Other devices are signed out.',
-          'Passkey unlock must be enabled again.',
+          'Passkey unlock must be enabled again and the emergency key re-created.',
           'Old backups still open only with the old password: export a new backup.',
         ),
+      ],
+    },
+    {
+      id: 'emergency-key',
+      title: 'The emergency key',
+      body: [
+        p('Optional, but recommended. Create it in Settings → Emergency key by confirming your master password. It is a random 256-bit key shown only once (56 characters); the server only stores your vault key encrypted with it.'),
+        ul(
+          'It lets you set a new master password if you forget it, without losing data.',
+          'After use, it is replaced automatically by a new one.',
+          'A normal master-password change retires it: create a new one afterwards.',
+          'To use it, someone must also be able to sign in to your account (passkey or recovery code). Still, keep it offline, separate from your passkeys and recovery code.',
+        ),
+      ],
+    },
+    {
+      id: 'confirmations',
+      title: 'Why it sometimes asks for your passkey again',
+      body: [
+        p('For actions that could destroy or take over data — editing or deleting an item, changing the master password, passkeys, the emergency key, deleting the account — the app asks for a passkey confirmation if the last one is older than 5 minutes. So even if someone obtained an open session, they could not change or delete anything without your device.'),
       ],
     },
     {
@@ -308,6 +351,7 @@ const CONTENT = {
       title: 'Recommendations',
       body: [
         ul(
+          'An emergency key, kept offline.',
           'At least two passkeys (for example a phone + a hardware key).',
           'Master password: a phrase of 4–5 words, used only here, written down offline.',
           'An encrypted backup after every new account you add.',

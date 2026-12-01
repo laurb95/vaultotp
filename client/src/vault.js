@@ -66,7 +66,7 @@ export async function fetchVault() {
   const v = await get('/api/vault');
   if (!v.initialized) return null;
   C.assertKdf(v.kdf);
-  state.vault = { kdf: v.kdf, wrappedKey: v.wrappedKey, keyVersion: v.keyVersion };
+  state.vault = { kdf: v.kdf, wrappedKey: v.wrappedKey, keyVersion: v.keyVersion, emergency: !!v.emergencyWrapped };
   return v;
 }
 
@@ -169,14 +169,14 @@ export async function addEntry(data) {
 export async function updateEntry(entry, data) {
   const clean = normalizeEntry(data);
   const blob = await C.encryptEntry(state.vaultKey, entry.id, clean);
-  const r = await put(`/api/entries/${entry.id}`, { blob, revision: entry.revision });
+  const r = await withReauth(() => put(`/api/entries/${entry.id}`, { blob, revision: entry.revision }));
   entry.revision = r.revision;
   entry.data = clean;
   entry.hmacKey = await importHmacKey(clean.secret, clean.algorithm);
 }
 
 export async function deleteEntry(entry) {
-  await del(`/api/entries/${entry.id}`);
+  await withReauth(() => del(`/api/entries/${entry.id}`));
   state.entries = state.entries.filter((e) => e !== entry);
   state.logins = state.logins.filter((e) => e !== entry);
 }
@@ -197,7 +197,7 @@ export async function addLogin(data) {
 export async function updateLogin(entry, changes) {
   const next = applyLoginEdit(entry.data, changes);
   const blob = await C.encryptEntry(state.vaultKey, entry.id, next);
-  const r = await put(`/api/entries/${entry.id}`, { blob, revision: entry.revision });
+  const r = await withReauth(() => put(`/api/entries/${entry.id}`, { blob, revision: entry.revision }));
   entry.revision = r.revision;
   entry.data = next;
 }
@@ -206,33 +206,99 @@ export async function updateLogin(entry, changes) {
  * Change master password AND rotate the vault key: every entry is re-encrypted
  * with a fresh key, so an old password or old wrapped key becomes useless.
  */
-export async function changePassword(currentPassword, newPassword) {
-  const v = await fetchVault();
-  const oldKek = await C.kekFromPassword(currentPassword, v.kdf);
-  const oldRaw = await C.unwrapVaultKey(oldKek, v.wrappedKey); // verifies current password
-  oldRaw.fill(0);
-  const oldKey = state.vaultKey;
-  // Decrypt from the server copy so we rotate exactly what is stored.
+/**
+ * Re-encrypts every entry under a fresh vault key protected by `newPassword`.
+ * `oldKey` decrypts the current server copy (so we rotate exactly what is stored).
+ * With `emergencyBytes`, the new vault key is also wrapped for that emergency key.
+ */
+async function rotate(oldKey, newPassword, { emergencyBytes = null, reason } = {}) {
+  const v = await get('/api/vault');
   const plain = [];
-  for (const e of (await get('/api/vault')).entries) {
-    plain.push({ id: e.id, data: await C.decryptEntry(oldKey, e.id, e.blob) });
-  }
+  for (const e of v.entries) plain.push({ id: e.id, data: await C.decryptEntry(oldKey, e.id, e.blob) });
   const kdf = C.newKdfParams();
   const kek = await C.kekFromPassword(newPassword, kdf);
   const raw = C.newVaultKeyBytes();
   try {
     const newKey = await C.importVaultKey(raw);
     const wrappedKey = await C.wrapVaultKey(kek, raw);
+    const emergencyWrapped = emergencyBytes ? await C.wrapVaultKeyEmergency(await C.kekFromEmergency(emergencyBytes), raw) : undefined;
     const entries = [];
     for (const p of plain) entries.push({ id: p.id, blob: await C.encryptEntry(newKey, p.id, p.data) });
-    const r = await withReauth(() => put('/api/vault/key', { kdf, wrappedKey, keyVersion: v.keyVersion, entries }));
+    const r = await withReauth(() => put('/api/vault/key', { kdf, wrappedKey, keyVersion: v.keyVersion, entries, emergencyWrapped, reason }));
     state.vaultKey = newKey;
-    state.vault = { kdf, wrappedKey, keyVersion: r.keyVersion };
-    const fresh = await get('/api/vault');
-    await loadEntries(fresh.entries);
+    state.vault = { kdf, wrappedKey, keyVersion: r.keyVersion, emergency: !!emergencyWrapped };
+    await loadEntries((await get('/api/vault')).entries);
   } finally {
     raw.fill(0);
   }
+}
+
+/**
+ * Change master password AND rotate the vault key. Returns { emergencyCleared }
+ * when an emergency key existed (it wrapped the old key and must be re-issued).
+ */
+export async function changePassword(currentPassword, newPassword) {
+  const v = await fetchVault();
+  const oldRaw = await C.unwrapVaultKey(await C.kekFromPassword(currentPassword, v.kdf), v.wrappedKey); // verifies current password
+  oldRaw.fill(0);
+  const hadEmergency = !!v.emergencyWrapped;
+  await rotate(state.vaultKey, newPassword);
+  return { emergencyCleared: hadEmergency };
+}
+
+/** Creates (or replaces) the emergency key for the current vault key. Returns its text, shown once. */
+export async function setupEmergencyKey(password) {
+  const v = await fetchVault();
+  const raw = await rawVaultKey(password); // DecryptError on wrong password
+  try {
+    const ek = await C.newEmergencyKey();
+    const wrapped = await C.wrapVaultKeyEmergency(await C.kekFromEmergency(ek.bytes), raw);
+    ek.bytes.fill(0);
+    await withReauth(() => put('/api/vault/emergency', { wrappedKey: wrapped, keyVersion: v.keyVersion }));
+    state.vault.emergency = true;
+    return ek.text;
+  } finally {
+    raw.fill(0);
+  }
+}
+
+export async function removeEmergencyKey() {
+  await withReauth(() => del('/api/vault/emergency'));
+  if (state.vault) state.vault.emergency = false;
+}
+
+/**
+ * Forgotten master password: open the vault with the emergency key, set a new
+ * master password (full key rotation) and issue a NEW emergency key (the used
+ * one is retired). Returns the new emergency key text.
+ */
+export async function resetWithEmergencyKey(emergencyText, newPassword) {
+  const bytes = await C.parseEmergencyKey(emergencyText);
+  const v = await fetchVault();
+  if (!v) throw new Error('vault_not_initialized');
+  if (!v.emergencyWrapped) throw new I18nError('ek.notSet');
+  let raw;
+  try {
+    raw = await C.unwrapVaultKeyEmergency(await C.kekFromEmergency(bytes), v.emergencyWrapped);
+  } catch (e) {
+    if (e instanceof C.DecryptError) throw new I18nError('ek.wrong');
+    throw e;
+  } finally {
+    bytes.fill(0);
+  }
+  let oldKey;
+  try {
+    oldKey = await C.importVaultKey(raw);
+  } finally {
+    raw.fill(0);
+  }
+  const next = await C.newEmergencyKey();
+  try {
+    await rotate(oldKey, newPassword, { emergencyBytes: next.bytes, reason: 'emergency' });
+  } finally {
+    next.bytes.fill(0);
+  }
+  return next.text;
 }
 
 export async function exportBackup() {

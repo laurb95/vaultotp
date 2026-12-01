@@ -517,3 +517,39 @@ test('schema v2 databases are migrated to v3 in place, data kept', async () => {
   repo2.db.close();
   assert.doesNotThrow(() => openDb(p).db.close(), 're-open is idempotent');
 });
+
+// ------------------------------------------------------------------ emergency key
+test('emergency key: stored only as ciphertext, bound to the current key version, cleared by a normal password change, kept by an emergency reset', async () => {
+  const { cookie } = login();
+  await initVault(cookie);
+  assert.equal((await req('GET', '/api/vault', { cookie })).json().emergencyWrapped, null);
+  assert.equal((await req('PUT', '/api/vault/emergency', { cookie, body: { wrappedKey: 'not-a-blob', keyVersion: 1 } })).statusCode, 400);
+  assert.equal((await req('PUT', '/api/vault/emergency', { cookie, body: { wrappedKey: blob(), keyVersion: 7 } })).statusCode, 409, 'stale key version');
+  const ew = blob();
+  assert.equal((await req('PUT', '/api/vault/emergency', { cookie, body: { wrappedKey: ew, keyVersion: 1 } })).statusCode, 200);
+  assert.equal((await req('GET', '/api/vault', { cookie })).json().emergencyWrapped, ew);
+  // normal password change → wrap of the old key is dropped
+  await req('PUT', '/api/vault/key', { cookie, body: { kdf: kdf(), wrappedKey: blob(), keyVersion: 1, entries: [] } });
+  assert.equal((await req('GET', '/api/vault', { cookie })).json().emergencyWrapped, null);
+  // emergency reset → new emergency wrap supplied by the client is stored
+  const ew2 = blob();
+  const r = await req('PUT', '/api/vault/key', { cookie, body: { kdf: kdf(), wrappedKey: blob(), keyVersion: 2, entries: [], emergencyWrapped: ew2, reason: 'emergency' } });
+  assert.equal(r.statusCode, 200);
+  assert.equal((await req('GET', '/api/vault', { cookie })).json().emergencyWrapped, ew2);
+  const events = (await req('GET', '/api/events', { cookie })).json().map((e) => e.type);
+  assert.ok(events.includes('master_password_reset_emergency'));
+  assert.equal((await req('DELETE', '/api/vault/emergency', { cookie })).statusCode, 200);
+  assert.equal((await req('GET', '/api/vault', { cookie })).json().emergencyWrapped, null);
+});
+
+test('editing or deleting items needs a recent passkey verification (stolen-session protection)', async () => {
+  const fresh = login();
+  await initVault(fresh.cookie);
+  const id = crypto.randomUUID();
+  await req('POST', '/api/entries', { cookie: fresh.cookie, body: { id, blob: blob() } });
+  const stale = login({ authAgoMs: 10 * 60_000, userId: fresh.userId });
+  assert.equal((await req('POST', '/api/entries', { cookie: stale.cookie, body: { id: crypto.randomUUID(), blob: blob() } })).statusCode, 201, 'adding is still allowed');
+  assert.equal((await req('PUT', `/api/entries/${id}`, { cookie: stale.cookie, body: { blob: blob(), revision: 1 } })).json().error, 'reauth_required');
+  assert.equal((await req('DELETE', `/api/entries/${id}`, { cookie: stale.cookie })).json().error, 'reauth_required');
+  assert.equal((await req('DELETE', `/api/entries/${id}`, { cookie: fresh.cookie })).statusCode, 200);
+});

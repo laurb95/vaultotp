@@ -52,7 +52,8 @@ server stores: passkey public keys, KDF params, wrapped vault key, ciphertext bl
 | Recovery | 160-bit recovery code shown once, stored only as SHA-256; rotated on every use; rate limited (5 / 15 min / IP). It registers a new passkey but cannot decrypt the vault. |
 | Data minimisation | No email, no name. Security events (with IP) are deleted after `EVENT_RETENTION_DAYS`. No analytics, no third-party scripts. |
 | Session | Random 256-bit token in `__Host-` cookie (HttpOnly, Secure, SameSite=Strict); only its SHA-256 is stored. 15 min idle / 12 h absolute. |
-| Sensitive actions | Adding/removing a passkey, creating the vault, changing the master password need a passkey verification from the last 5 minutes. |
+| Sensitive actions | Editing or deleting items, adding/removing a passkey, creating the vault, changing the master password, the emergency key, a new recovery code and account deletion need a passkey verification from the last 5 minutes — a stolen session cookie alone cannot change or delete anything. |
+| Emergency key (optional) | 256-bit offline key (56 chars, checksummed) that wraps the vault key; resets a forgotten master password without data loss, rotated on use, retired by a normal password change. |
 | CSRF / XSS | Exact `Origin` check + JSON-only on writes, `Sec-Fetch-Site` check; strict CSP (no inline script/style, no `eval`; only `wasm-unsafe-eval` for Argon2) with **Trusted Types** enforced (`trusted-types 'none'`); DOM built with `textContent` only; links limited to http(s). |
 | Master password | ≥ 12 characters and zxcvbn score 4 (≥ 10¹⁰ estimated guesses) for every new master password. |
 | Password manager | Same encryption as 2FA codes; per-item master-password re-prompt; history; local health report; optional HIBP k-anonymity check (`HIBP_ENABLED`). |
@@ -69,16 +70,24 @@ passkey in Settings. Requires an authenticator/browser with PRF support
 (recent Chrome/Edge, Safari 18+, iOS 18+, Android with Google Password
 Manager, YubiKey 5 via hmac-secret).
 
-**Verify what you run:** the build is deterministic. Every instance serves
-`/build-manifest.json` with the SHA-256 of `index.html`, `app.js` and
-`styles.css`; CI publishes the same file for every commit. Compare them, or
-`curl -s https://otp.bbutech.ro/app.js | sha256sum`.
+**Verify what you run:** the build is deterministic. Check out the same tag,
+`npm ci && npm run build`, then
 
-**Not protected against:** malware/compromised browser on an unlocked device;
-a malicious server *operator* serving modified JavaScript (inherent to any web
-vault, Bitwarden web included); rollback of entries to older ciphertexts by
-whoever controls the database. **If you lose the master password, the data is
-unrecoverable.**
+```bash
+npm run verify-instance -- https://otp.bbutech.ro
+```
+
+It downloads every file the browser runs, hashes it itself (the instance's own
+manifest is not trusted), compares with your local build and checks the CSP /
+security headers. Exit code 1 on any difference. CI also publishes the hashes
+(`build-manifest.json`) for every commit.
+
+**Residual risks (cannot be eliminated by any web vault; see
+[docs/SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md)):** malware on an unlocked
+device; a malicious server *operator* serving modified JavaScript (detectable with
+`npm run verify-instance`); rollback of entries by whoever controls the database.
+If you lose the master password **and** have no emergency key, the data is
+unrecoverable.
 
 ## Deploy (Docker + Caddy + WireGuard)
 

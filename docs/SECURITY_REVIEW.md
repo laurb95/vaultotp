@@ -12,10 +12,10 @@ automated regression test, so a future change that re-opens a hole fails CI:
 
 | Suite | What it attacks | Tests |
 |---|---|---|
-| `test/pentest.test.js` | Server: WebAuthn, sessions, access control, injection, CSRF/CORS, headers, static files, recovery, abuse/DoS | 37 |
+| `test/pentest.test.js` | Server: WebAuthn, sessions, access control, injection, CSRF/CORS, headers, static files, recovery, abuse/DoS, served-code integrity | 40 |
 | `e2e/pentest.js` | Browser (Chrome): DOM XSS, Trusted Types, storage, DOM after lock, bfcache, clickjacking, tab-nabbing | 11 steps |
-| `test/*.test.js` (others) | Crypto (RFC test vectors, Argon2id reference), password manager, API, i18n | 65 |
-| `e2e/run.js`, `e2e/hosted.js` | Full user flows incl. plaintext checks on the API and on the SQLite file | 42 steps |
+| `test/*.test.js` (others) | Crypto (RFC test vectors, Argon2id reference), password manager, API, i18n | 69 |
+| `e2e/run.js`, `e2e/hosted.js` | Full user flows incl. plaintext checks on the API and on the SQLite file | 46 steps |
 
 Run them: `npm test && npm run test:e2e` (CI runs both on every push).
 
@@ -32,6 +32,9 @@ Run them: `npm test && npm run test:e2e` (CI runs both on every push).
 | 7 | Low | No server-side timeouts (slowloris) when reached without the reverse proxy | **Fixed**: connection/request timeouts 30 s, keep-alive 10 s |
 | 8 | Info | After account deletion, old (encrypted) pages could linger in the SQLite WAL | **Fixed**: WAL checkpoint on deletion; `secure_delete` already on |
 | 9 | Info | Pentest test for `eval` cannot be proven from DevTools (Chrome exempts injected code from the CSP eval check) | Covered instead by asserting the CSP has no `'unsafe-eval'` / `'unsafe-inline'` / wildcards |
+| 10 | Medium | A stolen session cookie could overwrite or delete items without a fresh passkey verification | **Fixed**: `PUT`/`DELETE /api/entries/:id` require a passkey verification ≤ 5 min (client re-verifies transparently) |
+| 11 | Medium (availability) | A forgotten master password meant permanent data loss | **Mitigated**: optional emergency key (256-bit, checksummed, rotated on use) wrapping the vault key; reset re-encrypts everything under a new key |
+| 12 | Medium | No practical way for a user to detect a server serving modified JavaScript | **Mitigated**: `npm run verify-instance <url>` hashes every served file itself against a local build of the public source and checks the CSP |
 
 ## What was tested (all attacks fail)
 
@@ -85,17 +88,34 @@ EFF wordlist verified against its published SHA-256 · generator uses rejection
 sampling (no modulo bias) · HIBP sends only a 5-character SHA-1 prefix with
 response padding.
 
-## Accepted risks (by design, documented to users)
+## Residual risks
 
-| Risk | Why accepted / mitigation |
-|---|---|
-| A malicious **server operator** could serve modified JavaScript | Inherent to every web vault. Mitigation: open source, deterministic build, `/build-manifest.json` hashes comparable with CI artifacts. |
-| **Malware** on an unlocked device can read what is on screen / in memory | Out of scope for any password manager. Auto-lock, clipboard clearing, re-prompt reduce exposure. |
-| A **stolen session** (HttpOnly, SameSite=Strict, TLS make this hard) could delete items without re-auth | Re-auth on every delete would hurt usability; encrypted backups restore. Account deletion and key/passkey changes do require re-auth. |
-| Whoever controls the **database** could roll an item back to an older ciphertext | Needs a signed vault index; planned, not in v1. |
-| Passkeys use **attestation "none"** | Required to support synced passkeys (iCloud, Google). |
-| Forgotten master password = **data loss** | Consequence of zero-knowledge; explained at vault creation and in Help. |
-| **Enrollment links** printed to the server console end up in container logs | Single use, 15–30 min validity, private mode only. |
+No system has zero risk. These are the risks that remain after the fixes, why
+they cannot be removed completely, and what limits them.
+
+| Risk | Status | Why it remains / what limits it |
+|---|---|---|
+| Stolen session deletes or overwrites data | **Closed** (finding 10) | Every destructive action needs a fresh passkey verification. |
+| Forgotten master password = data loss | **Mitigated** (finding 11) | With an emergency key: no loss. Without one: still permanent — that is what makes the vault unreadable to the server. Users are warned at vault creation and in Settings. |
+| A malicious **server operator** serves modified JavaScript | **Mitigated** (finding 12) | Inherent to every web vault (Bitwarden web included): the browser runs whatever the server sends. Detectable with `verify-instance`; fully removable only by a signed native/extension client (not in scope). |
+| **Malware** on an unlocked device | Inherent | Any app that shows secrets can be read by malware on the same device. Auto-lock (default 5 min), clipboard clearing, per-item re-prompt and passkey confirmations limit exposure. |
+| Whoever controls the **database** rolls an item back to an older ciphertext | Low | Needs server/DB control, which already allows the (worse) attack above. A signed vault index would detect it; planned. |
+| **Brute force of the master password** after a database theft | Low | Only feasible for weak passwords; new master passwords must reach zxcvbn score 4 (≥ 10¹⁰ guesses) and each guess costs a 64 MiB Argon2id derivation. |
+| **Emergency key / recovery code theft** | Low | Each alone is not enough: the emergency key also needs account sign-in; the recovery code cannot decrypt. Both are shown once and rotated on use. |
+| Passkeys use **attestation "none"** | Accepted | Needed for synced passkeys (iCloud, Google). Any passkey still requires user verification. |
+| **Enrollment links** in container logs (private mode) | Low | Single use, 15–30 min validity, only for the server administrator. |
+| Third-party service (**HIBP**) | Opt-in | Off by default; only a 5-character hash prefix is sent; can be disabled for the whole instance. |
+| Infrastructure misconfiguration (TLS, firewall, VPN) | To verify on the server | Not testable in the review environment — see the checklist below. |
+
+## Before going live: infrastructure checklist
+
+- [ ] `npm run verify-instance -- https://<instance>` passes against the deployed tag
+- [ ] [SSL Labs](https://www.ssllabs.com/ssltest/) grade A or better (public instance)
+- [ ] From outside the VPN: `nmap -p- <server>` shows only the expected ports (SSH, WireGuard; 443 only for the public instance)
+- [ ] Private instance: the app is unreachable without the VPN (connection refused / 403)
+- [ ] Database volume and backups encrypted at rest on the host; backups tested by restoring
+- [ ] Host: automatic security updates, SSH with keys only, no password login
+- [ ] Docker images rebuilt when Dependabot/CI reports a vulnerable dependency
 
 ## Limits of this review
 

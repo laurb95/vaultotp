@@ -8,6 +8,8 @@
 - [Master password requirements](#master-password-requirements)
 - [Signing in on a new device](#signing-in-on-a-new-device)
 - [I forgot my master password](#i-forgot-my-master-password)
+- [The emergency key](#the-emergency-key)
+- [Passkey confirmations](#passkey-confirmations)
 - [I lost my passkey or phone](#i-lost-my-passkey-or-phone)
 - [The recovery code](#the-recovery-code)
 - [Passkey unlock](#passkey-unlock)
@@ -85,25 +87,52 @@ closing the tab you unlock again.
 
 ## I forgot my master password
 
-> **The master password cannot be reset or recovered — not by you, not by the
-> server operator.** Without it the vault cannot be decrypted. The recovery
-> code does **not** replace it. This is the cost of zero-knowledge encryption.
+> **Nobody can reset the master password for you — not the server operator.**
+> The vault is encrypted with it. The recovery code does **not** replace it.
 
-What you can still do, in order:
+What you can do, in order:
 
-1. **Passkey unlock.** If it was enabled and you still have that passkey: sign
+1. **Emergency key** (if you created one): on the *Vault locked* screen choose
+   **Reset with emergency key**, enter it and choose a new master password.
+   Everything is kept, re-encrypted under a new key, and a new emergency key is
+   issued (the used one stops working).
+2. **Passkey unlock.** If it was enabled and you still have that passkey: sign
    out, then **Sign in with passkey** — the vault opens without the password.
    Move your codes out (**Edit → Copy otpauth URI**, then add them to another
    authenticator or a new account). Changing the master password currently
    requires the old one, so you cannot set a new password from this state.
-2. **An encrypted backup** for which you know the password that was active when
+3. **An encrypted backup** for which you know the password that was active when
    it was exported: create a new account and import it (**Settings → Backup**).
-3. **Neither:** the codes are lost. Use the backup codes / recovery process of
+4. **None of these:** the data is lost. Use the backup codes / recovery process of
    each service (Google, your bank, …), then delete the VaultOTP account and
    start over.
 
-Prevention: write the master password down offline and export an encrypted
-backup regularly.
+Prevention: create an emergency key, write the master password down offline and
+export an encrypted backup regularly.
+
+## The emergency key
+
+Optional, recommended. **Settings → Emergency key → Create** (confirm the master
+password). The browser generates 256 random bits shown once as 56 characters
+(14 groups of 4, with a checksum that catches typos), offered as a `.txt`
+download. The server stores only the vault key encrypted under a key derived
+from it (HKDF → AES-256-GCM, separate from the password and PRF wraps).
+
+| | |
+|---|---|
+| Purpose | Set a new master password when you forget it, without losing data |
+| After use | Replaced by a new emergency key; the old one no longer opens anything |
+| Normal password change | Retires it (it wrapped the old vault key) — create a new one |
+| To use it, an attacker would also need | to sign in to your account (a passkey or the recovery code) |
+| Keep it | Offline (printed / password-protected drive), separate from passkeys and the recovery code |
+
+## Passkey confirmations
+
+Actions that could destroy or take over data — **editing or deleting an item**,
+changing the master password, adding/removing passkeys, the emergency key, a new
+recovery code, deleting the account — require a passkey verification no older
+than 5 minutes (`REAUTH_WINDOW_SECONDS`). A stolen session cookie alone cannot
+change or delete anything.
 
 ## I lost my passkey or phone
 
@@ -147,7 +176,7 @@ passkey you are signed in with (confirm the master password, touch the passkey).
 
 - a **new vault key** is generated and every entry is re-encrypted;
 - other devices are signed out;
-- passkey unlock must be enabled again;
+- passkey unlock must be enabled again and the emergency key re-created;
 - old backups still open only with the old password — export a new one.
 
 ## Backup and import

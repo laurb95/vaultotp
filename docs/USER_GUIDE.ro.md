@@ -8,6 +8,8 @@
 - [Cerințe pentru parola master](#cerințe-pentru-parola-master)
 - [Conectarea unui dispozitiv nou](#conectarea-unui-dispozitiv-nou)
 - [Am uitat parola master](#am-uitat-parola-master)
+- [Cheia de urgență](#cheia-de-urgență)
+- [Confirmări cu passkey](#confirmări-cu-passkey)
 - [Am pierdut passkey-ul sau telefonul](#am-pierdut-passkey-ul-sau-telefonul)
 - [Codul de recuperare](#codul-de-recuperare)
 - [Deblocarea cu passkey](#deblocarea-cu-passkey)
@@ -85,24 +87,53 @@ Pe dispozitiv nu rămâne nimic decriptat. După blocarea automată, un refresh 
 
 ## Am uitat parola master
 
-> **Parola master nu poate fi resetată sau recuperată — nici de tine, nici de
-> operatorul serverului.** Fără ea, seiful nu poate fi decriptat. Codul de
-> recuperare **nu** o înlocuiește. Acesta e prețul criptării zero-knowledge.
+> **Nimeni nu poate reseta parola master în locul tău — nici operatorul
+> serverului.** Seiful e criptat cu ea. Codul de recuperare **nu** o înlocuiește.
 
-Ce mai poți face, în ordine:
+Ce poți face, în ordine:
 
-1. **Deblocarea cu passkey.** Dacă era activată și ai încă acel passkey:
+1. **Cheia de urgență** (dacă ți-ai creat-o): pe ecranul *Seif blocat* alegi
+   **Resetează cu cheia de urgență**, o introduci și alegi o parolă master nouă.
+   Totul se păstrează, recriptat cu o cheie nouă, și primești o cheie de urgență
+   nouă (cea folosită nu mai funcționează).
+2. **Deblocarea cu passkey.** Dacă era activată și ai încă acel passkey:
    Deconectare, apoi **Autentificare cu passkey** — seiful se deschide fără
    parolă. Mută-ți codurile (**Editează → Copiază URI otpauth**, apoi le adaugi
    în alt autentificator sau într-un cont nou). Schimbarea parolei master cere în
    prezent parola veche, deci nu poți seta o parolă nouă din această stare.
-2. **Un backup criptat** pentru care știi parola activă la momentul exportului:
+3. **Un backup criptat** pentru care știi parola activă la momentul exportului:
    creezi un cont nou și îl imporți (**Setări → Backup**).
-3. **Niciuna:** codurile sunt pierdute. Folosește codurile de rezervă / procedura
+4. **Niciuna:** datele sunt pierdute. Folosește codurile de rezervă / procedura
    de recuperare a fiecărui serviciu (Google, banca etc.), apoi șterge contul
    VaultOTP și începe din nou.
 
-Prevenție: notează parola master offline și exportă periodic un backup criptat.
+Prevenție: creează o cheie de urgență, notează parola master offline și exportă
+periodic un backup criptat.
+
+## Cheia de urgență
+
+Opțională, recomandată. **Setări → Cheie de urgență → Creează** (confirmi parola
+master). Browserul generează 256 de biți aleatori, afișați o singură dată ca 56
+de caractere (14 grupuri de 4, cu sumă de control care prinde greșelile de
+tastare), oferiți și ca fișier `.txt`. Serverul păstrează doar cheia seifului
+criptată cu o cheie derivată din ea (HKDF → AES-256-GCM, separat de împachetările
+cu parola și cu PRF).
+
+| | |
+|---|---|
+| Scop | Setezi o parolă master nouă când o uiți, fără pierdere de date |
+| După folosire | Înlocuită cu o cheie de urgență nouă; cea veche nu mai deschide nimic |
+| Schimbarea obișnuită a parolei | O anulează (împacheta vechea cheie a seifului) — creează una nouă |
+| Ca s-o folosească, un atacator ar avea nevoie și | să se autentifice în contul tău (passkey sau cod de recuperare) |
+| Păstreaz-o | Offline (tipărită / stick protejat), separat de passkey-uri și de codul de recuperare |
+
+## Confirmări cu passkey
+
+Acțiunile care pot distruge sau prelua date — **editarea sau ștergerea unui
+element**, schimbarea parolei master, adăugarea/ștergerea passkey-urilor, cheia
+de urgență, un cod de recuperare nou, ștergerea contului — cer o verificare cu
+passkey mai nouă de 5 minute (`REAUTH_WINDOW_SECONDS`). Un cookie de sesiune furat
+nu poate, singur, modifica sau șterge nimic.
 
 ## Am pierdut passkey-ul sau telefonul
 
@@ -146,7 +177,7 @@ pentru passkey-ul cu care ești conectat (confirmi parola master, atingi passkey
 
 - se generează o **cheie nouă a seifului** și toate intrările sunt recriptate;
 - celelalte dispozitive sunt deconectate;
-- deblocarea cu passkey trebuie reactivată;
+- deblocarea cu passkey trebuie reactivată, iar cheia de urgență creată din nou;
 - backup-urile vechi se deschid doar cu parola veche — exportă unul nou.
 
 ## Backup și import

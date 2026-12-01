@@ -8,9 +8,16 @@
 ## Pe scurt
 
 VaultOTP este construit astfel încât să știm cât mai puțin despre tine. Nu
-cerem nume, email sau telefon. Codurile tale 2FA sunt criptate în browser, cu o
+cerem nume, email sau telefon. Codurile tale 2FA și parolele sunt criptate în browser, cu o
 cheie derivată din parola ta master, înainte să ajungă la noi. Noi nu avem
 parola și nu putem citi codurile.
+
+## Servicii terțe
+
+Doar dacă activezi verificarea parolelor compromise (Setări → Preferințe),
+browserul tău trimite către Have I Been Pwned (api.pwnedpasswords.com, operat de
+Troy Hunt) primele 5 caractere din hash-ul SHA-1 al parolei verificate. Parola și
+hash-ul complet nu sunt trimise. Opțiunea este dezactivată implicit.
 
 ## Ce date prelucrăm
 
@@ -19,6 +26,8 @@ parola și nu putem citi codurile.
 | Cheia publică a passkey-ului, ID-ul lui, contorul de utilizare și numele dispozitivului pe care îl alegi | Autentificare (executarea contractului / furnizarea serviciului) | Cât timp există contul |
 | Date criptate: codurile 2FA, cheia seifului criptată, parametrii de derivare | Furnizarea serviciului; nu le putem decripta | Cât timp există contul |
 | Hash-ul codului de recuperare | Recuperarea contului | Cât timp există contul |
+| Cheia seifului criptată cu cheia de urgență (doar dacă o creezi; cheia de urgență nu ajunge la noi) | Resetarea parolei master fără pierdere de date | Până o elimini, o înlocuiești sau schimbi parola master |
+| Parolele salvate în managerul de parole (criptate; nu le putem decripta) | Furnizarea serviciului | Cât timp există contul |
 | Adresa IP și ora evenimentelor de securitate (autentificări, passkey-uri adăugate/șterse, schimbări de parolă) | Securitatea contului; le vezi în Setări → Activitate | 30 de zile |
 | Cookie de sesiune (strict necesar) | Menținerea autentificării | Maxim 12 ore; expiră după 15 minute de inactivitate |
 | Jurnale tehnice ale serverului (IP, URL, cod de răspuns) | Securitate, prevenirea abuzului | [DE CONFIRMAT: perioada de rotație a jurnalelor] |
@@ -47,5 +56,6 @@ rugăm să dovedești că deții contul (de exemplu, autentificându-te cu passk
 
 ## Limitări pe care trebuie să le cunoști
 
-Dacă pierzi parola master, nimeni, nici noi, nu poate decripta codurile. Codul
-de recuperare îți permite doar să înregistrezi un passkey nou.
+Dacă pierzi parola master și nu ți-ai creat o cheie de urgență, nimeni, nici noi,
+nu poate decripta datele. Codul de recuperare îți permite doar să înregistrezi un
+passkey nou.

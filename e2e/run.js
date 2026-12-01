@@ -14,6 +14,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vaultotp-e2e-'));
 const DB = path.join(tmp, 'e2e.db');
 const PW1 = 'correct horse battery staple 42';
 const PW2 = 'another long master passphrase!';
+const PW3 = 'brand new emergency passphrase seven';
 const SECRET = 'JBSWY3DPEHPK3PXP';
 
 const step = (s) => console.log(`• ${s}`);
@@ -217,7 +218,7 @@ try {
   await page.getByRole('button', { name: 'Deblochează' }).waitFor();
   step('help: "forgot master password" opens the right section, back returns to unlock');
   await page.getByRole('button', { name: 'Am uitat parola master' }).click();
-  await page.getByText('nu poate fi resetată sau recuperată').waitFor();
+  await page.getByText('Nimeni nu poate reseta parola master').waitFor();
   assert.equal(await page.locator('#help-forgot-password').getAttribute('open'), '');
   assert.ok(await page.getByText('npm run enroll-token').count() >= 1, 'private-mode hint shown');
   await page.getByRole('button', { name: 'Înapoi' }).click();
@@ -253,6 +254,14 @@ try {
   await page.locator('dialog input[type=text]').fill('Backup key');
   await page.getByRole('button', { name: 'Continuă' }).click();
   await page.getByText('Backup key').waitFor({ timeout: 20000 });
+
+  step('sign in again with the new passkey (the first authenticator is gone)');
+  await page.getByRole('button', { name: 'Deconectare' }).click();
+  await page.getByRole('button', { name: 'Autentificare cu passkey' }).click();
+  await page.locator('input[type=password]').fill(PW1);
+  await page.getByRole('button', { name: 'Deblochează' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.entry').length === 2, null, { timeout: 20000 });
+  await page.getByRole('button', { name: 'Setări' }).click();
 
   step('master password policy: a guessable new password is refused');
   const fields = page.locator('section', { hasText: 'Parola master' }).locator('input[type=password]');
@@ -300,6 +309,56 @@ try {
   assert.equal(await clip(), 'Cl,oud "Pass" 2');
   await page.getByRole('tab', { name: 'Coduri 2FA' }).click();
 
+  step('emergency key: create (needs master password), shown once');
+  await page.getByRole('button', { name: 'Setări' }).click();
+  await page.getByText('Neconfigurată').waitFor();
+  await page.getByRole('button', { name: 'Creează cheia de urgență' }).click();
+  await dlg().locator('input[type=password]').fill(PW2);
+  await dlg().getByRole('button', { name: 'Continuă' }).click();
+  const ek1 = (await page.locator('output.recovery').textContent({ timeout: 20000 })).trim();
+  assert.match(ek1, /^([0-9A-Z]{4}-){13}[0-9A-Z]{4}$/);
+  await page.getByText('Am salvat codul').click();
+  await page.getByRole('button', { name: 'Continuă' }).click();
+  await page.getByText('Activă: poți reseta').waitFor();
+  const rawEk = await page.evaluate(async () => (await fetch('/api/vault')).text());
+  assert.ok(!rawEk.includes(ek1) && !rawEk.includes(ek1.replace(/-/g, '')), 'emergency key never sent');
+
+  step('forgotten master password: reset with the emergency key, data kept, new key issued');
+  await page.getByRole('button', { name: 'Înapoi', exact: true }).click();
+  await page.getByRole('button', { name: 'Blochează' }).click();
+  await page.getByRole('button', { name: 'Resetează cu cheia de urgență' }).click();
+  await page.getByLabel('Cheie de urgență').fill(ek1.toLowerCase().replace(/-/g, ' '));
+  const npw = page.locator('input[type=password]');
+  await npw.nth(0).fill(PW3);
+  await npw.nth(1).fill(PW3);
+  await page.getByRole('button', { name: 'Setează parola master nouă' }).click();
+  const ek2 = (await page.locator('output.recovery').textContent({ timeout: 30000 })).trim();
+  assert.notEqual(ek2, ek1, 'a new emergency key replaces the used one');
+  await page.getByText('Am salvat codul').click();
+  await page.getByRole('button', { name: 'Continuă' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.entry').length === 2, null, { timeout: 20000 });
+  await page.getByRole('tab', { name: 'Parole' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.pw').length === 6);
+  await page.getByRole('button', { name: 'Copiază parola pentru Cloud' }).click();
+  assert.equal(await clip(), 'Cl,oud "Pass" 2', 'logins decrypt after the reset');
+  await page.getByRole('tab', { name: 'Coduri 2FA' }).click();
+
+  step('after the reset: old password and old emergency key are dead, new password works');
+  await page.getByRole('button', { name: 'Blochează' }).click();
+  await page.locator('input[type=password]').fill(PW2);
+  await page.getByRole('button', { name: 'Deblochează' }).click();
+  await waitToast(/Parolă master greșită/);
+  await page.getByRole('button', { name: 'Resetează cu cheia de urgență' }).click();
+  await page.getByLabel('Cheie de urgență').fill(ek1);
+  await page.locator('input[type=password]').nth(0).fill(PW1);
+  await page.locator('input[type=password]').nth(1).fill(PW1);
+  await page.getByRole('button', { name: 'Setează parola master nouă' }).click();
+  await waitToast(/nu aparține acestui seif/);
+  await page.getByRole('button', { name: 'Înapoi', exact: true }).click();
+  await page.locator('input[type=password]').fill(PW3);
+  await page.getByRole('button', { name: 'Deblochează' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.entry').length === 2, null, { timeout: 20000 });
+
   step('edit and delete entry');
   await page.locator('.entry', { hasText: 'ACME' }).getByRole('button', { name: 'Editează' }).click();
   await page.getByPlaceholder('ex. GitHub').fill('ACME Corp');
@@ -312,7 +371,7 @@ try {
 
   step('DB file has no plaintext');
   const dbBytes = Buffer.concat([DB, `${DB}-wal`].filter((f) => fs.existsSync(f)).map((f) => fs.readFileSync(f)));
-  for (const s of [SECRET, 'GitHub', 'me@example.com', PW1, PW2, 'ana@bank.ro', 'Manual-Changed-Pass-2026!', generated, 'Mail-Secret-2026!x', 'Shop-Pass-1!']) assert.ok(!dbBytes.includes(s), `plaintext ${s} in DB`);
+  for (const s of [SECRET, 'GitHub', 'me@example.com', PW1, PW2, PW3, ek1.replace(/-/g, ''), ek2.replace(/-/g, ''), 'ana@bank.ro', 'Manual-Changed-Pass-2026!', generated, 'Mail-Secret-2026!x', 'Shop-Pass-1!']) assert.ok(!dbBytes.includes(s), `plaintext ${s} in DB`);
 
   step('no console errors / CSP violations');
   const relevant = consoleErrors.filter((e) => !/Failed to load resource: the server responded with a status of (401|403|409)/.test(e));
