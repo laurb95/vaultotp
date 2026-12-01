@@ -55,7 +55,7 @@ jobs:
           (cd extension/dist && zip -qr "../../out/vaultotp-verify-extension-$v.zip" .)
           (cd out && sha256sum * > SHA256SUMS)
       - name: Build provenance (Sigstore)
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: 'out/*'
       - name: Publish GitHub Release
