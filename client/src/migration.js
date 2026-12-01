@@ -1,3 +1,4 @@
+import { I18nError, t } from './i18n.js';
 // Minimal protobuf decoder for Google Authenticator's "Transfer accounts" QR
 // (otpauth-migration://offline?data=<base64 MigrationPayload>).
 //
@@ -50,9 +51,9 @@ const td = new TextDecoder();
 
 export function decodeMigration(uri) {
   const url = new URL(uri);
-  if (url.protocol !== 'otpauth-migration:') throw new Error('Nu este un URI otpauth-migration://');
+  if (url.protocol !== 'otpauth-migration:') throw new I18nError('otp.notMigration');
   const data = url.searchParams.get('data');
-  if (!data) throw new Error('Lipsește parametrul data');
+  if (!data) throw new I18nError('otp.noData');
   const payload = b64ToBytes(data);
   const entries = [];
   const errors = [];
@@ -67,10 +68,10 @@ export function decodeMigration(uri) {
       else if (g.field === 5 && g.wire === 0) p.digits = Number(g.value);
       else if (g.field === 6 && g.wire === 0) p.type = Number(g.value);
     }
-    const display = p.issuer || p.name || '(fără nume)';
-    if (p.type === 1) { errors.push(`${display}: HOTP nu este suportat`); continue; }
-    if (!(p.algorithm in ALG)) { errors.push(`${display}: algoritm nesuportat`); continue; }
-    if (!p.secret) { errors.push(`${display}: lipsește secretul`); continue; }
+    const display = p.issuer || p.name || t('otp.noName');
+    if (p.type === 1) { errors.push(t('otp.migHotp', { name: display })); continue; }
+    if (!(p.algorithm in ALG)) { errors.push(t('otp.migAlg', { name: display })); continue; }
+    if (!p.secret) { errors.push(t('otp.migNoSecret', { name: display })); continue; }
     let label = p.name;
     let issuer = p.issuer;
     const colon = label.indexOf(':');

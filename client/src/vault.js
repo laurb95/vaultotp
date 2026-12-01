@@ -1,3 +1,4 @@
+import { I18nError, t } from './i18n.js';
 // In-memory vault state and operations. The decrypted vault key is a
 // non-extractable CryptoKey and is dropped on lock.
 import * as C from './crypto.js';
@@ -198,7 +199,7 @@ export async function exportBackup() {
 
 /** Decrypt an encrypted backup with its password; returns plaintext entries. */
 export async function readBackup(backup, password) {
-  if (backup?.format !== 'vaultotp-backup' || backup.version !== 1) throw new Error('Fișier de backup necunoscut');
+  if (backup?.format !== 'vaultotp-backup' || backup.version !== 1) throw new I18nError('backup.unknown');
   const kek = await C.kekFromPassword(password, C.assertKdf(backup.kdf));
   const raw = await C.unwrapVaultKey(kek, backup.wrappedKey);
   let key;
@@ -213,7 +214,7 @@ export async function readBackup(backup, password) {
     try {
       entries.push(normalizeEntry(await C.decryptEntry(key, e.id, e.blob)));
     } catch {
-      errors.push(`Intrare coruptă: ${String(e.id).slice(0, 8)}`);
+      errors.push(t('backup.corrupt', { id: String(e.id).slice(0, 8) }));
     }
   }
   return { entries, errors };

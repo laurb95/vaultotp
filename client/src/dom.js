@@ -1,3 +1,5 @@
+import { t, locale } from './i18n.js';
+
 // Tiny DOM helper. Text is always inserted as text nodes (never innerHTML),
 // so decrypted data and server strings cannot inject markup.
 export function h(tag, props, ...children) {
@@ -36,6 +38,7 @@ const ICONS = {
   image: ['M4 5h16v14H4z', 'M4 16l5-5 4 4 2-2 5 5', 'circle:15.5,9'],
   logout: ['M10 5H5v14h5', 'M14 8l4 4-4 4M18 12H9'],
   search: ['circle:11,11', 'M16 16l4 4'],
+  help: ['circle:12,12', 'M9.6 9.4a2.5 2.5 0 1 1 3.4 2.4c-.6.3-1 .8-1 1.5v.4', 'M12 17.2v.1'],
 };
 /** Decorative inline icon (aria-hidden); always pair with visible text or aria-label. */
 export function icon(name) {
@@ -43,7 +46,7 @@ export function icon(name) {
   for (const d of ICONS[name]) {
     if (d.startsWith('circle:')) {
       const [cx, cy] = d.slice(7).split(',');
-      s.append(svg('circle', { cx, cy, r: { search: 6, camera: 3.5 }[name] ?? 2 }));
+      s.append(svg('circle', { cx, cy, r: { search: 6, camera: 3.5, help: 9 }[name] ?? 2 }));
     } else s.append(svg('path', { d }));
   }
   return s;
@@ -83,7 +86,7 @@ export function modal(title, build) {
     };
     dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(undefined); });
     dlg.append(
-      h('div', { class: 'modal-head' }, h('h2', {}, title), h('button', { class: 'icon', type: 'button', 'aria-label': 'Închide', onclick: () => close(undefined) }, '✕')),
+      h('div', { class: 'modal-head' }, h('h2', {}, title), h('button', { class: 'icon', type: 'button', 'aria-label': t('common.close'), onclick: () => close(undefined) }, '✕')),
       build(close),
     );
     document.body.append(dlg);
@@ -93,12 +96,12 @@ export function modal(title, build) {
   });
 }
 
-export function confirmModal(title, text, { danger = false, ok = 'Confirmă' } = {}) {
+export function confirmModal(title, text, { danger = false, ok = t('common.confirm') } = {}) {
   return modal(title, (close) =>
     h('div', { class: 'stack' },
       h('p', {}, text),
       h('div', { class: 'row end' },
-        h('button', { type: 'button', class: 'ghost', onclick: () => close(false) }, 'Anulează'),
+        h('button', { type: 'button', class: 'ghost', onclick: () => close(false) }, t('common.cancel')),
         h('button', { type: 'button', class: danger ? 'danger' : 'primary', autofocus: true, onclick: () => close(true) }, ok),
       ),
     ),
@@ -107,13 +110,13 @@ export function confirmModal(title, text, { danger = false, ok = 'Confirmă' } =
 
 export function passwordModal(title, text) {
   return modal(title, (close) => {
-    const input = h('input', { type: 'password', autocomplete: 'current-password', required: true, autofocus: true, 'aria-label': 'Parola master' });
+    const input = h('input', { type: 'password', autocomplete: 'current-password', required: true, autofocus: true, 'aria-label': t('common.masterPassword') });
     return h('form', { class: 'stack', onsubmit: (e) => { e.preventDefault(); close(input.value); } },
       text ? h('p', { class: 'muted' }, text) : null,
-      h('label', {}, 'Parola master', input),
+      h('label', {}, t('common.masterPassword'), input),
       h('div', { class: 'row end' },
-        h('button', { type: 'button', class: 'ghost', onclick: () => close(undefined) }, 'Anulează'),
-        h('button', { type: 'submit', class: 'primary' }, 'Continuă'),
+        h('button', { type: 'button', class: 'ghost', onclick: () => close(undefined) }, t('common.cancel')),
+        h('button', { type: 'submit', class: 'primary' }, t('common.continue')),
       ),
     );
   });
@@ -133,5 +136,5 @@ export async function busy(button, label, fn) {
 
 export function fmtDate(ms) {
   if (!ms) return '—';
-  return new Date(ms).toLocaleString('ro-RO', { dateStyle: 'medium', timeStyle: 'short' });
+  return new Date(ms).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short' });
 }

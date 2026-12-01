@@ -30,7 +30,7 @@ for (let i = 0; ; i++) {
 assert.ok(!/first-time setup/.test(out), 'no setup token printed in open mode');
 
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
-const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: 'ro-RO' });
 await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: ORIGIN });
 const page = await ctx.newPage();
 const errors = [];
@@ -50,6 +50,31 @@ try {
   assert.ok(await page.getByText('Gratuit până la 5 coduri 2FA').isVisible());
   assert.ok(await page.getByRole('link', { name: 'Cod sursă (open-source)' }).isVisible());
   await shot('01-landing');
+
+  step('language switch: RO → EN → RO, remembered across reloads');
+  assert.equal(await page.evaluate(() => document.documentElement.lang), 'ro');
+  await page.getByRole('button', { name: 'English' }).click();
+  await page.getByRole('button', { name: 'Create free account' }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.lang), 'en');
+  await page.reload();
+  await page.getByRole('button', { name: 'Create free account' }).waitFor();
+  await page.getByRole('button', { name: 'Help', exact: true }).click();
+  await page.getByText('Signing in on a new device').waitFor();
+  await page.getByRole('button', { name: 'Română' }).click();
+  await page.getByText('Conectarea unui dispozitiv nou').waitFor();
+  await page.getByRole('button', { name: 'Înapoi' }).click();
+  await page.getByRole('button', { name: 'Creează cont gratuit' }).waitFor();
+
+  step('help is reachable before login and adapts to the free tier');
+  await page.getByRole('button', { name: 'Ajutor', exact: true }).click();
+  await page.getByText('Conectarea unui dispozitiv nou').waitFor();
+  assert.ok(await page.getByText('Limita de 5 coduri').isVisible());
+  assert.equal(await page.getByText('npm run enroll-token').count(), 0, 'private-mode hint hidden on the public tier');
+  await page.getByText('Am uitat parola master').click();
+  assert.ok(await page.getByText('nu poate fi resetată sau recuperată').isVisible());
+  await shot('08-help');
+  await page.getByRole('button', { name: 'Înapoi' }).click();
+  await page.getByRole('button', { name: 'Creează cont gratuit' }).waitFor();
 
   step('sign up with passkey (terms checkbox required)');
   await page.getByRole('button', { name: 'Creează cont gratuit' }).click();
@@ -93,22 +118,23 @@ try {
   const direct = await page.evaluate(async () => (await fetch('/api/entries', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: crypto.randomUUID(), blob: 'v1.AAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAAAA' }) })).json());
   assert.equal(direct.error, 'entry_limit');
 
-  step('a second user cannot see the first user\'s data');
-  const ctx2 = await browser.newContext();
+  step('a second user (English browser) gets the English UI and cannot see the first user\'s data');
+  // language is detected from the browser
+  const ctx2 = await browser.newContext({ locale: 'en-US' });
   const p2 = await ctx2.newPage();
   const cdp2 = await ctx2.newCDPSession(p2);
   await cdp2.send('WebAuthn.enable');
   await cdp2.send('WebAuthn.addVirtualAuthenticator', { options: VA });
   await p2.goto(ORIGIN);
-  await p2.getByRole('button', { name: 'Creează cont gratuit' }).click();
+  await p2.getByRole('button', { name: 'Create free account' }).click();
   await p2.locator('label.check input').check();
-  await p2.getByRole('button', { name: 'Creează cont cu passkey' }).click();
-  await p2.getByText('Am salvat codul').click({ timeout: 15000 });
-  await p2.getByRole('button', { name: 'Continuă' }).click();
+  await p2.getByRole('button', { name: 'Create account with passkey' }).click();
+  await p2.getByText('I saved the code').click({ timeout: 15000 });
+  await p2.getByRole('button', { name: 'Continue' }).click();
   await p2.locator('input[type=password]').nth(0).fill('second user passphrase!!');
   await p2.locator('input[type=password]').nth(1).fill('second user passphrase!!');
-  await p2.getByRole('button', { name: 'Creează seiful' }).click();
-  await p2.getByText('Contul gratuit include 5 coduri').waitFor({ timeout: 20000 });
+  await p2.getByRole('button', { name: 'Create vault' }).click();
+  await p2.getByText('The free account includes 5 codes').waitFor({ timeout: 20000 });
   const v2 = await p2.evaluate(async () => (await fetch('/api/vault')).json());
   assert.equal(v2.entries.length, 0);
   await ctx2.close();

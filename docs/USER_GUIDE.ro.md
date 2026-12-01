@@ -1,0 +1,152 @@
+# Ghid de utilizare VaultOTP
+
+[English](USER_GUIDE.md) · Același conținut e disponibil în aplicație, la **Ajutor**
+(și înainte de autentificare). Ghidul descrie ce face aplicația astăzi.
+
+- [Cum funcționează](#cum-funcționează)
+- [Conectarea unui dispozitiv nou](#conectarea-unui-dispozitiv-nou)
+- [Am uitat parola master](#am-uitat-parola-master)
+- [Am pierdut passkey-ul sau telefonul](#am-pierdut-passkey-ul-sau-telefonul)
+- [Codul de recuperare](#codul-de-recuperare)
+- [Deblocarea cu passkey](#deblocarea-cu-passkey)
+- [Schimbarea parolei master](#schimbarea-parolei-master)
+- [Backup și import](#backup-și-import)
+- [Limita contului gratuit](#limita-contului-gratuit)
+- [Limba](#limba)
+- [Recomandări](#recomandări)
+
+## Cum funcționează
+
+Ai două chei, cu roluri diferite:
+
+| Cheia | Deschide | Unde stă |
+|---|---|---|
+| **Passkey** (amprentă, Face ID, Windows Hello, PIN, cheie de securitate) | **contul** | pe dispozitiv / în managerul de parole; serverul are doar cheia publică |
+| **Parola master** | **seiful** (codurile 2FA) | doar la tine; nu e trimisă niciodată la server |
+
+Browserul derivă din parola master o cheie (Argon2id), care deschide o cheie
+aleatoare a seifului, cu care e criptată fiecare intrare 2FA (AES-256-GCM).
+Serverul stochează doar date criptate. Modelul complet de securitate e în README.
+
+## Conectarea unui dispozitiv nou
+
+**Pasul 1: intri în cont cu un passkey.**
+
+| Ai | Ce faci |
+|---|---|
+| Un **passkey sincronizat** (iCloud Keychain, Google Password Manager) | Apare pe dispozitivul nou. Apeși **Autentificare cu passkey**. |
+| Un passkey **pe telefon** | Pe dispozitivul nou, browserul afișează un cod QR; îl scanezi cu telefonul și confirmi acolo. Apoi **Setări → Passkey-uri → Adaugă passkey** creează un passkey pentru dispozitivul nou (confirmi încă o dată cu un passkey). |
+| **Niciun passkey la îndemână** | **Am pierdut passkey-ul** + codul de recuperare. Pe o instanță privată, administratorul poate rula și `npm run enroll-token`. |
+
+Nu există aprobare de pe alt dispozitiv și nici email: dovada e passkey-ul.
+Fiecare autentificare apare în **Setări → Activitate recentă**.
+
+**Pasul 2: deblochezi seiful.**
+
+- Implicit, **cu parola master**.
+- **Fără parolă** doar dacă *deblocarea cu passkey* e activată pentru passkey-ul
+  cu care te-ai autentificat **și** dispozitivul suportă extensia WebAuthn PRF.
+  Un passkey sincronizat e același passkey, deci setarea se păstrează; un passkey
+  nou adăugat pornește fără ea.
+
+Pe dispozitiv nu rămâne nimic decriptat. După blocarea automată, un refresh sau
+închiderea paginii, deblochezi din nou.
+
+## Am uitat parola master
+
+> **Parola master nu poate fi resetată sau recuperată — nici de tine, nici de
+> operatorul serverului.** Fără ea, seiful nu poate fi decriptat. Codul de
+> recuperare **nu** o înlocuiește. Acesta e prețul criptării zero-knowledge.
+
+Ce mai poți face, în ordine:
+
+1. **Deblocarea cu passkey.** Dacă era activată și ai încă acel passkey:
+   Deconectare, apoi **Autentificare cu passkey** — seiful se deschide fără
+   parolă. Mută-ți codurile (**Editează → Copiază URI otpauth**, apoi le adaugi
+   în alt autentificator sau într-un cont nou). Schimbarea parolei master cere în
+   prezent parola veche, deci nu poți seta o parolă nouă din această stare.
+2. **Un backup criptat** pentru care știi parola activă la momentul exportului:
+   creezi un cont nou și îl imporți (**Setări → Backup**).
+3. **Niciuna:** codurile sunt pierdute. Folosește codurile de rezervă / procedura
+   de recuperare a fiecărui serviciu (Google, banca etc.), apoi șterge contul
+   VaultOTP și începe din nou.
+
+Prevenție: notează parola master offline și exportă periodic un backup criptat.
+
+## Am pierdut passkey-ul sau telefonul
+
+- **Ai alt passkey** (alt dispozitiv, o cheie hardware): te autentifici cu el și
+  ștergi passkey-ul pierdut din **Setări → Passkey-uri**.
+- **Nu ai alt passkey:** pe ecranul de autentificare alegi **Am pierdut
+  passkey-ul**, introduci codul de recuperare și înregistrezi un passkey nou.
+  Apoi deblochezi cu parola master.
+
+Un passkey pierdut nu poate citi singur codurile — mai e nevoie de parola
+master — **cu excepția** cazului în care pe el era activată deblocarea cu
+passkey. Atunci șterge-l din Setări cât mai repede.
+
+## Codul de recuperare
+
+- Afișat **o singură dată**, la crearea contului: 32 de caractere, în grupuri de 4.
+- Înregistrează un passkey nou când le-ai pierdut pe toate. **Nu decriptează
+  seiful.**
+- **Se schimbă automat** după fiecare folosire; codul nou e afișat o dată.
+- Îl poți regenera oricând: **Setări → Cont → Cod de recuperare nou** (cel vechi
+  nu mai funcționează).
+- Pe server e păstrat doar ca hash; încercările sunt limitate.
+- Păstrează-l offline, separat de parola master.
+
+## Deblocarea cu passkey
+
+Opțională, **dezactivată implicit**. Se activează din **Setări → Passkey-uri**,
+pentru passkey-ul cu care ești conectat (confirmi parola master, atingi passkey-ul).
+
+- Seiful se deschide fără parolă la autentificarea cu acel passkey.
+- Necesită dispozitiv/browser cu extensia WebAuthn **PRF**.
+- Momentan se aplică **doar la autentificare**: după blocarea automată se cere
+  parola master (sau te deconectezi și te autentifici din nou cu passkey-ul).
+- Se dezactivează pentru toate passkey-urile la schimbarea parolei master.
+- Compromisul: cine are passkey-ul tău și îl poate debloca (amprentă, PIN) îți
+  poate deschide seiful fără parolă.
+
+## Schimbarea parolei master
+
+**Setări → Parola master** (ai nevoie de parola curentă):
+
+- se generează o **cheie nouă a seifului** și toate intrările sunt recriptate;
+- celelalte dispozitive sunt deconectate;
+- deblocarea cu passkey trebuie reactivată;
+- backup-urile vechi se deschid doar cu parola veche — exportă unul nou.
+
+## Backup și import
+
+| Acțiune | Unde | Observații |
+|---|---|---|
+| Export criptat | Setări → Backup | JSON; se deschide doar cu parola master activă la export |
+| Import | Setări → Backup | backup VaultOTP, fișier text cu linkuri `otpauth://` sau exportul Google Authenticator (`otpauth-migration://`); duplicatele sunt ignorate |
+| Adăugare cont | **+** | cameră, imagine QR, link lipit sau secretul Base32 tastat |
+
+Suportat: TOTP cu SHA1/SHA256/SHA512, 6–8 cifre, perioadă 10–300 s. Nesuportat:
+HOTP (bazat pe contor) și Steam Guard.
+
+## Limita contului gratuit
+
+Pe instanța publică (`REGISTRATION=open`, de ex. otp.bbutech.ro) fiecare cont
+are cel mult `ENTRY_LIMIT` coduri (implicit 5). Limita e impusă de server; la
+import, intrările peste limită sunt ignorate. Pentru coduri nelimitate, găzduiește
+singur aplicația. Operatorul poate mări limita unui cont:
+`UPDATE users SET entry_limit = 50 WHERE id = …`.
+
+## Limba
+
+Interfața e disponibilă în **English** și **Română**. Urmează limba preferată a
+browserului (română pentru `ro*`, altfel engleză); o schimbi din subsol sau din
+**Setări → Preferințe → Limbă**. Alegerea e reținută în browser.
+
+## Recomandări
+
+- Cel puțin **două passkey-uri** (de ex. telefon + cheie hardware).
+- Parola master: o frază de 4–5 cuvinte, folosită doar aici, notată offline.
+- Un backup criptat după fiecare cont nou.
+- Înainte de a șterge un cod sau contul, dezactivează 2FA la serviciul respectiv
+  sau mută codul în altă parte.

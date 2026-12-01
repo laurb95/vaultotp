@@ -1,3 +1,4 @@
+import { I18nError } from './i18n.js';
 import { normalizeEntry } from './totp.js';
 import { decodeMigration } from './migration.js';
 
@@ -7,12 +8,12 @@ export function parseOtpauth(uri) {
   try {
     url = new URL(String(uri).trim());
   } catch {
-    throw new Error('URI invalid');
+    throw new I18nError('otp.badUri');
   }
-  if (url.protocol !== 'otpauth:') throw new Error('Nu este un URI otpauth://');
+  if (url.protocol !== 'otpauth:') throw new I18nError('otp.notOtpauth');
   const type = url.hostname.toLowerCase();
-  if (type === 'hotp') throw new Error('HOTP (bazat pe contor) nu este suportat, doar TOTP');
-  if (type !== 'totp') throw new Error(`Tip necunoscut: ${type}`);
+  if (type === 'hotp') throw new I18nError('otp.hotp');
+  if (type !== 'totp') throw new I18nError('otp.unknownType', { type });
 
   const rawLabel = decodeURIComponent(url.pathname.replace(/^\//, ''));
   let labelIssuer = '';
@@ -24,7 +25,7 @@ export function parseOtpauth(uri) {
   }
   const p = url.searchParams;
   const secret = p.get('secret');
-  if (!secret) throw new Error('Lipsește parametrul secret');
+  if (!secret) throw new I18nError('otp.noSecret');
   return normalizeEntry({
     issuer: p.get('issuer') || labelIssuer,
     label,

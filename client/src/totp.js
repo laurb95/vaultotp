@@ -1,3 +1,5 @@
+import { I18nError } from './i18n.js';
+
 // RFC 4226 (HOTP) / RFC 6238 (TOTP) using WebCrypto HMAC.
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 export const ALGORITHMS = { SHA1: 'SHA-1', SHA256: 'SHA-256', SHA512: 'SHA-512' };
@@ -40,17 +42,17 @@ export function base32Encode(bytes) {
 /** Normalise and validate a TOTP entry; throws with a user-facing reason. */
 export function normalizeEntry(e) {
   const algorithm = String(e.algorithm || 'SHA1').toUpperCase().replace('-', '');
-  if (!ALGORITHMS[algorithm]) throw new Error('Algoritm nesuportat');
+  if (!ALGORITHMS[algorithm]) throw new I18nError('entry.badAlgorithm');
   const digits = Number(e.digits ?? 6);
-  if (![6, 7, 8].includes(digits)) throw new Error('Număr de cifre invalid (6–8)');
+  if (![6, 7, 8].includes(digits)) throw new I18nError('entry.badDigits');
   const period = Number(e.period ?? 30);
-  if (!Number.isInteger(period) || period < 10 || period > 300) throw new Error('Perioadă invalidă (10–300 s)');
+  if (!Number.isInteger(period) || period < 10 || period > 300) throw new I18nError('entry.badPeriod');
   const secretBytes = base32Decode(e.secret);
-  if (secretBytes.length < 8) throw new Error('Secret prea scurt (min. 64 biți)');
-  if (secretBytes.length > 128) throw new Error('Secret prea lung');
+  if (secretBytes.length < 8) throw new I18nError('entry.secretShort');
+  if (secretBytes.length > 128) throw new I18nError('entry.secretLong');
   const issuer = String(e.issuer || '').trim().slice(0, 100);
   const label = String(e.label || '').trim().slice(0, 200);
-  if (!issuer && !label) throw new Error('Completează emitentul sau contul');
+  if (!issuer && !label) throw new I18nError('entry.needName');
   return {
     type: 'totp',
     issuer,

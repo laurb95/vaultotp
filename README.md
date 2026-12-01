@@ -11,6 +11,17 @@ Two ways to run it, same code:
 | **Private** (default) | Only via a one-time token from the server console | VPN only (WireGuard) | up to 1000 | `REGISTRATION=token`, `ALLOWED_CIDRS=<vpn subnet>` |
 | **Public free tier** (e.g. [otp.bbutech.ro](https://otp.bbutech.ro)) | Anyone, with a passkey (no email) | Internet | 5 per account | `REGISTRATION=open`, `ENTRY_LIMIT=5`, `ALLOWED_CIDRS=0.0.0.0/0,::/0` |
 
+## User guide
+
+What happens on a new device, what to do if you forget the master password or
+lose a passkey, recovery codes, passkey unlock, backups:
+**[docs/USER_GUIDE.md](docs/USER_GUIDE.md)** · **[Română](docs/USER_GUIDE.ro.md)**.
+The same content is built into the app under **Help** (reachable before sign-in).
+
+The interface is available in **English and Romanian** (browser language by
+default; switch in the footer or Settings). Strings live in `client/src/i18n.js`;
+`test/i18n.test.js` fails if a key is missing in either language.
+
 ## Security model
 
 ```
@@ -131,7 +142,7 @@ client/   Vanilla JS SPA: Argon2id (hash-wasm), WebCrypto, TOTP, QR (jsQR), bund
 scripts/  build + enrollment-token CLI
 deploy/   docker-compose + Caddyfile (private/VPN and hosted/public), WireGuard + nftables examples
 test/     node:test unit/API tests     e2e/  Playwright end-to-end + screenshots
-docs/     privacy notice draft (RO)
+docs/     user guide (EN/RO), privacy notice draft (RO)
 ```
 
 ## Security & license

@@ -44,7 +44,7 @@ const setupUrl = await new Promise((resolve, reject) => {
 await new Promise((r) => setTimeout(r, 500));
 
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
-const context = await browser.newContext();
+const context = await browser.newContext({ locale: 'ro-RO' });
 await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: ORIGIN });
 const page = await context.newPage();
 const consoleErrors = [];
@@ -124,6 +124,13 @@ try {
 
   step('lock; wrong password rejected; correct password unlocks');
   await page.getByRole('button', { name: 'Blochează' }).click();
+  await page.getByRole('button', { name: 'Deblochează' }).waitFor();
+  step('help: "forgot master password" opens the right section, back returns to unlock');
+  await page.getByRole('button', { name: 'Am uitat parola master' }).click();
+  await page.getByText('nu poate fi resetată sau recuperată').waitFor();
+  assert.equal(await page.locator('#help-forgot-password').getAttribute('open'), '');
+  assert.ok(await page.getByText('npm run enroll-token').count() >= 1, 'private-mode hint shown');
+  await page.getByRole('button', { name: 'Înapoi' }).click();
   await page.getByRole('button', { name: 'Deblochează' }).waitFor();
   await page.locator('input[type=password]').fill('wrong password 12345');
   await page.getByRole('button', { name: 'Deblochează' }).click();

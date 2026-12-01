@@ -261,3 +261,16 @@ button.iconbtn { padding: 8px 10px; min-width: 40px; }
 a { color: var(--accent); }
 a.btnlink { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: 9px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--text); text-decoration: none; }
 @media (pointer: coarse) { a.btnlink { min-height: var(--tap); } }
+
+/* ---------------------------------------------------------------- help */
+.linkbtn.inline { min-height: 0; padding: 0; font-size: inherit; }
+.help-item { border-bottom: 1px solid var(--line); padding: 2px 0 6px; }
+.help-item:last-child { border-bottom: 0; }
+.help-item > summary { color: var(--text); font-weight: 600; font-size: 1rem; padding: 10px 0; min-height: var(--tap); display: flex; align-items: center; }
+.help-body { display: grid; gap: 10px; padding: 0 0 10px; line-height: 1.55; }
+.help-body ul, .help-body ol { margin: 0; padding-left: 22px; display: grid; gap: 6px; }
+.help { max-width: 760px; }
+
+/* ---------------------------------------------------------------- language switch */
+.lang { display: inline-flex; gap: 8px; }
+.lang .linkbtn[aria-pressed="true"] { color: var(--text); font-weight: 600; text-decoration: none; cursor: default; }

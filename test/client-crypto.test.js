@@ -4,6 +4,9 @@ import * as C from '../client/src/crypto.js';
 import { base32Decode, base32Encode, importHmacKey, hotp, counterAt, normalizeEntry } from '../client/src/totp.js';
 import { parseOtpauth, parseAny, toOtpauth } from '../client/src/otpauth.js';
 import { bytesToB64url } from '../client/src/b64.js';
+import { _forceLang } from '../client/src/i18n.js';
+
+_forceLang('en'); // error messages are asserted in English
 
 // --------------------------------------------------------------- RFC 6238 Appendix B
 const SEEDS = {
@@ -50,7 +53,7 @@ test('normalizeEntry rejects bad parameters', () => {
   assert.throws(() => normalizeEntry({ ...ok, digits: 5 }));
   assert.throws(() => normalizeEntry({ ...ok, algorithm: 'MD5' }));
   assert.throws(() => normalizeEntry({ ...ok, period: 1 }));
-  assert.throws(() => normalizeEntry({ ...ok, secret: 'AAAA' }), /scurt/);
+  assert.throws(() => normalizeEntry({ ...ok, secret: 'AAAA' }), /too short/);
   assert.throws(() => normalizeEntry({ ...ok, issuer: '', label: '' }));
 });
 
