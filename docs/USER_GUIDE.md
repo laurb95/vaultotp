@@ -10,6 +10,8 @@
 - [I forgot my master password](#i-forgot-my-master-password)
 - [The emergency key](#the-emergency-key)
 - [Passkey confirmations](#passkey-confirmations)
+- [Password generator](#password-generator)
+- [How security is tested](#how-security-is-tested)
 - [Warning: the vault data does not match](#warning-the-vault-data-does-not-match)
 - [Maximum security](#maximum-security)
 - [Checking that the server runs the official code](#checking-that-the-server-runs-the-official-code)
@@ -137,6 +139,31 @@ recovery code, deleting the account — require a passkey verification no older
 than 5 minutes (`REAUTH_WINDOW_SECONDS`). A stolen session cookie alone cannot
 change or delete anything.
 
+
+## How security is tested
+
+A short, non-technical overview of the automated tests, the end-to-end tests and
+the penetration test: [How VaultOTP's security is tested](SECURITY_TESTING.md).
+
+## Password generator
+
+The key button in the vault toolbar opens the generator (also available as
+"Generator" when you add or edit a password). Everything happens in your browser.
+
+| Option | Result |
+|---|---|
+| Easy to say | letters only |
+| Easy to read | no look-alike characters (l, 1, O, 0) |
+| All characters | letters, digits and symbols, as ticked |
+| Passphrase | 3–12 random words, separator of your choice |
+
+Length: 8–99 characters. The session history lists only the passwords you copied or
+used since the last unlock; it lives only in that tab and is erased on lock.
+
+When you create the vault or change the master password, **Generate a master
+password** suggests a 6-word passphrase (about 80 bits) that always meets the
+requirements. Both fields show their strength live, and the confirmation says
+whether it matches.
 
 ## Warning: the vault data does not match
 

@@ -323,3 +323,19 @@ input[type="range"] { padding: 0; accent-color: var(--accent); }
 .code.masked { letter-spacing: 0.1em; color: var(--muted); }
 .card.strict.on { border-color: var(--ok); }
 .card.strict h2 .tag { vertical-align: middle; }
+
+/* Master password pair: live match indicator */
+.match { display: block; min-height: 1.4em; font-size: 13px; }
+.match.ok { color: var(--ok); }
+.match.error { color: var(--danger); }
+p.warn.small { font-size: 13px; }
+
+/* Password generator */
+.genrow { display: flex; gap: 6px; align-items: center; }
+.genrow .genout { flex: 1; min-width: 0; font: 600 17px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .02em; }
+.rangenum { width: 4.5em; }
+.stack.tight { gap: 4px; }
+.genhist { list-style: none; padding: 0; margin: 6px 0 0; display: grid; gap: 4px; }
+.genhist li { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.genhist code { overflow-wrap: anywhere; font-size: 13px; }
+.genhistbox summary { cursor: pointer; color: var(--muted); }

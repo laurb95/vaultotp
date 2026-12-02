@@ -78,7 +78,8 @@ TRUST_PROXY=<IP_OPNSENSE>,173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31
 BEHIND_CLOUDFLARE=0
 ```
 
-Restul (limitele 5/20, `PRIVACY_URL`, `TERMS_URL`, contactele) rămân ca în exemplu.
+Restul (limitele 5/20, `LEGAL_PAGES=1`, contactele) rămân ca în exemplu. Cu
+`LEGAL_PAGES=1`, aplicația servește singură `/privacy` și `/terms`; ajutorul e la `/help`.
 `BEHIND_CLOUDFLARE` e 0 pentru că aici Cloudflare e gestionat de Caddy-ul de pe OPNsense.
 `TRUST_PROXY` conține IP-ul OPNsense și intervalele Cloudflare (verificate pe
 02.12.2026). Aplicația ia IP-ul clientului doar dintr-un lanț OPNsense → Cloudflare,
@@ -183,11 +184,14 @@ iar IP-ul clientului e acceptat doar de la `10.1.1.1`.
 
 ## 9. După instalare
 
-- **Backup zilnic** (erp, `crontab -e`):
+- **Backup zilnic, păstrat 7 zile** (erp, `crontab -e`), conform politicii de
+  confidențialitate: un fișier pe zi a săptămânii (`backup-day1.db` … `backup-day7.db`),
+  fiecare suprascris după 7 zile:
   ```
-  15 3 * * * cd /opt/otp.bbutech.ro && docker compose -f deploy/proxied/docker-compose.yml exec -T app node --input-type=module -e "import D from 'better-sqlite3'; await new D('/data/vaultotp.db',{readonly:true}).backup('/data/backup-daily.db')"
+  15 3 * * * cd /opt/otp.bbutech.ro && docker compose -f deploy/proxied/docker-compose.yml exec -T app node --input-type=module -e "import D from 'better-sqlite3'; await new D('/data/vaultotp.db',{readonly:true}).backup('/data/backup-day$(date +\%u).db')"
   ```
-  Copiază periodic backup-ul în afara erp.
+  Backup-urile făcute de `update.sh` se șterg automat după 7 zile. Dacă le copiezi în
+  afara erp, păstrează-le tot maximum 7 zile.
 - **Actualizări**: `deploy/update.sh latest proxied` (`docs/UPDATING.ro.md`).
 - Politica de confidențialitate și termenii (`PRIVACY_URL`, `TERMS_URL`) trebuie
   publicate înainte de lansare.

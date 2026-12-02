@@ -10,6 +10,8 @@
 - [Am uitat parola master](#am-uitat-parola-master)
 - [Cheia de urgență](#cheia-de-urgență)
 - [Confirmări cu passkey](#confirmări-cu-passkey)
+- [Generatorul de parole](#generatorul-de-parole)
+- [Cum este testată securitatea](#cum-este-testată-securitatea)
 - [Avertismentul „datele seifului nu corespund”](#avertismentul-datele-seifului-nu-corespund)
 - [Securitate maximă](#securitate-maximă)
 - [Verificarea că serverul rulează codul oficial](#verificarea-că-serverul-rulează-codul-oficial)
@@ -138,6 +140,30 @@ de urgență, un cod de recuperare nou, ștergerea contului — cer o verificare
 passkey mai nouă de 5 minute (`REAUTH_WINDOW_SECONDS`). Un cookie de sesiune furat
 nu poate, singur, modifica sau șterge nimic.
 
+
+## Cum este testată securitatea
+
+Un rezumat netehnic al testelor automate, al testelor end-to-end și al testului de
+penetrare: [Cum este testată securitatea VaultOTP](SECURITY_TESTING.ro.md).
+
+## Generatorul de parole
+
+Butonul cu cheie din bara seifului deschide generatorul. Același generator îl ai și
+la „Generator”, când adaugi sau modifici o parolă. Totul se întâmplă în browserul tău.
+
+| Opțiune | Rezultat |
+|---|---|
+| Ușor de pronunțat | doar litere |
+| Ușor de citit | fără caractere care se confundă (l, 1, O, 0) |
+| Toate caracterele | litere, cifre și simboluri, după bifele alese |
+| Frază | 3–12 cuvinte aleatoare, cu separatorul ales |
+
+Lungime: 8–99 de caractere. Istoricul sesiunii arată doar parolele copiate sau folosite
+de la ultima deblocare; există doar în acel tab și se șterge la blocare.
+
+La crearea seifului și la schimbarea parolei master, **Generează o parolă master**
+propune o frază de 6 cuvinte (circa 80 de biți), care respectă mereu cerințele. Ambele
+câmpuri arată complexitatea în timp real, iar confirmarea îți spune dacă se potrivește.
 
 ## Avertismentul „datele seifului nu corespund”
 

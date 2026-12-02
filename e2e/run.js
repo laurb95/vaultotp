@@ -78,10 +78,30 @@ try {
   const reuse = await page.evaluate(async (u) => (await fetch('/api/webauthn/register/options', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: new URL(u).hash.slice(7) }) })).status, setupUrl);
   assert.equal(reuse, 403);
 
+  step('master password: live strength on both fields and a live match indicator');
+  const m1 = page.locator('form input').nth(0);
+  const m2 = page.locator('form input').nth(1);
+  await m1.fill(PW1);
+  await m2.fill(PW1.slice(0, -1));
+  await page.locator('.match.error').waitFor();
+  assert.match(await page.locator('.match').textContent(), /nu coincid încă/);
+  await m2.fill(PW1);
+  await page.locator('.match.ok').waitFor();
+  assert.equal(await page.locator('form .strength').count(), 2, 'a strength meter under each field');
+  await page.waitForFunction(() => [...document.querySelectorAll('form .strength small')].every((s) => s.textContent.trim().length > 0));
+
+  step('master password generator fills both fields with a policy-compliant passphrase');
+  await page.getByRole('button', { name: 'Generează o parolă master' }).click();
+  const genMaster = await m1.inputValue();
+  assert.equal(await m2.inputValue(), genMaster);
+  assert.equal(await m1.getAttribute('type'), 'text', 'shown so it can be written down');
+  assert.match(genMaster, /^([A-Z][a-z]+\d?-){5}[A-Z][a-z]+\d?$/);
+  await page.locator('.match.ok').waitFor();
+  await page.getByText('Notează această parolă acum').waitFor();
+
   step('create vault with master password');
-  const pws = page.locator('input[type=password]');
-  await pws.nth(0).fill(PW1);
-  await pws.nth(1).fill(PW1);
+  await m1.fill(PW1);
+  await m2.fill(PW1);
   await page.getByRole('button', { name: 'Creează seiful' }).click();
   await page.getByText('Niciun cont încă').waitFor({ timeout: 20000 });
 
@@ -136,6 +156,27 @@ try {
   };
   const clip = () => page.evaluate(() => navigator.clipboard.readText());
 
+  step('password generator (toolbar): presets, length, copy, session history');
+  await page.getByRole('button', { name: 'Generator de parole' }).first().click();
+  const g = dlg();
+  const genOut = g.locator('input.genout');
+  await g.getByText('Ușor de pronunțat').click();
+  const lenNum = g.locator('input.rangenum').first();
+  await lenNum.fill('32');
+  await lenNum.dispatchEvent('change');
+  assert.match(await genOut.inputValue(), /^[A-Za-z]{32}$/, 'easy to say: letters only');
+  assert.equal(await g.getByLabel('0–9').isDisabled(), true);
+  await g.getByText('Ușor de citit').click();
+  const readable = await genOut.inputValue();
+  assert.equal(readable.length, 32);
+  assert.doesNotMatch(readable, /[O0oIl1|`'"]/, 'easy to read: no look-alikes');
+  await g.getByRole('button', { name: 'Copiază parola' }).last().click();
+  await waitToast(/Parolă copiată/);
+  assert.equal(await clip(), readable);
+  await g.locator('details.genhistbox summary').click();
+  assert.match(await g.locator('.genhist').textContent(), new RegExp(readable.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  await page.keyboard.press('Escape');
+
   step('password manager: empty tab, add a login with the passphrase generator');
   await page.getByRole('tab', { name: 'Parole' }).click();
   await page.getByText('Nicio parolă încă').waitFor();
@@ -144,13 +185,20 @@ try {
   await dlg().getByLabel('Utilizator / email').fill('ana@bank.ro');
   await dlg().getByLabel('Linkuri (unul pe linie)').fill('bank.ro/login');
   await dlg().getByRole('button', { name: 'Generator' }).click();
-  const generated = (await dlg().locator('output.genout').textContent()).trim();
+  await dlg().getByRole('button', { name: 'Frază' }).click();
+  const generated = (await dlg().locator('input.genout').inputValue()).trim();
   assert.match(generated, /^([A-Z][a-z-]+\d?-){4}[A-Z][a-z-]+\d?$/, `passphrase ${generated}`);
   await dlg().getByRole('button', { name: 'Folosește' }).click();
   assert.equal(await dlg().locator('input[autocomplete="new-password"]').inputValue(), generated);
   await dlg().getByText('Foarte puternică').waitFor({ timeout: 20000 });
   await dlg().getByRole('button', { name: 'Salvează' }).click();
   await page.locator('.pw', { hasText: 'Bank' }).waitFor();
+
+  step('login details: empty notes and no history render nothing (regression: "null" text)');
+  await page.locator('.pw', { hasText: 'Bank' }).locator('.pwmain').click();
+  await dlg().getByText('ana@bank.ro').waitFor();
+  assert.doesNotMatch(await dlg().textContent(), /\bnull\b|\bundefined\b/, 'no null/undefined rendered');
+  await page.keyboard.press('Escape');
 
   step('copy password and username from the list');
   await page.getByRole('button', { name: 'Copiază parola pentru Bank' }).click();

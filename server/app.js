@@ -798,7 +798,18 @@ export async function buildApp(config, repo, { staticDir = DEFAULT_STATIC, logge
   app.all('/api/*', async () => fail(404, 'not_found'));
 
   // ================================================================ static client
+  // Static pages without JavaScript (built from markdown, part of the signed build).
+  // Legal pages belong to the otp.bbutech.ro operator: only with LEGAL_PAGES=1.
+  app.addHook('onRequest', async (req, reply) => {
+    if (!config.legalPages && req.url.split('?')[0].startsWith('/legal/')) reply.code(404).send({ error: 'not_found' });
+  });
   await app.register(fastifyStatic, { root: staticDir, index: ['index.html'], wildcard: false });
+  app.get('/help', (req, reply) => reply.type('text/html; charset=utf-8').sendFile('help.html'));
+  app.get('/help/en', (req, reply) => reply.type('text/html; charset=utf-8').sendFile('help.en.html'));
+  if (config.legalPages) {
+    app.get('/privacy', (req, reply) => reply.type('text/html; charset=utf-8').sendFile('legal/privacy.html'));
+    app.get('/terms', (req, reply) => reply.type('text/html; charset=utf-8').sendFile('legal/terms.html'));
+  }
 
   return app;
 }

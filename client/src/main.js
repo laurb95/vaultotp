@@ -1,4 +1,4 @@
-import { h, svg, icon, mount, toast, modal, confirmModal, passwordModal, busy, fmtDate } from './dom.js';
+import { h, svg, icon, mount, toast, modal, confirmModal, passwordModal, busy, fmtDate, setChildren } from './dom.js';
 import { get, post, del, ApiError, setUnauthenticatedHandler } from './api.js';
 import * as webauthn from './webauthn.js';
 import * as V from './vault.js';
@@ -11,6 +11,8 @@ import { t, LANGS, getLang, setLang, locale } from './i18n.js';
 import { passwordsList, newLoginDialog, healthDialog, strengthMeter } from './passwords.js';
 import { estimate, MASTER_MIN_LENGTH, MASTER_MIN_SCORE } from './strength.js';
 import { loginsFromCsv } from './csv.js';
+import { generateMasterPassword } from './logins.js';
+import { openGenerator, clearGeneratorHistory } from './generator.js';
 
 // ------------------------------------------------------------------ prefs (non-sensitive)
 const prefs = (() => {
@@ -78,6 +80,7 @@ function stopTicker() {
 function lockNow(msg) {
   stopTicker();
   V.lock();
+  clearGeneratorHistory();
   document.querySelectorAll('dialog').forEach((d) => d.remove());
   if (msg) toast(msg);
   route();
@@ -89,6 +92,7 @@ addEventListener('pagehide', () => {
   if (!V.isUnlocked()) return;
   stopTicker();
   V.lock();
+  clearGeneratorHistory();
   document.querySelectorAll('dialog').forEach((d) => d.remove());
   document.getElementById('app')?.replaceChildren();
 });
@@ -97,6 +101,7 @@ addEventListener('pageshow', (e) => { if (e.persisted) route(); });
 setUnauthenticatedHandler(() => {
   stopTicker();
   V.lock();
+  clearGeneratorHistory();
   document.querySelectorAll('dialog').forEach((d) => d.remove());
   viewLogin();
 });
@@ -358,11 +363,54 @@ function viewLogin() {
  * (≥ 10^10 estimated guesses): if the server's database leaks, the master
  * password is the only thing protecting the vault against offline guessing.
  */
+/**
+ * New master password + confirmation: live strength for both fields, live
+ * "matches / does not match", show/hide, and a generator for a strong passphrase
+ * (6 random words from the EFF list + a number, ~80 bits, always "very strong").
+ */
 function passwordPair(autocomplete = 'new-password') {
-  const a = h('input', { type: 'password', autocomplete, minlength: MASTER_MIN_LENGTH, required: true, autofocus: true });
-  const b = h('input', { type: 'password', autocomplete, minlength: MASTER_MIN_LENGTH, required: true });
+  const a = h('input', { type: 'password', autocomplete, minlength: MASTER_MIN_LENGTH, required: true, autofocus: true, spellcheck: 'false', autocapitalize: 'none' });
+  const b = h('input', { type: 'password', autocomplete, minlength: MASTER_MIN_LENGTH, required: true, spellcheck: 'false', autocapitalize: 'none' });
   const meter = strengthMeter(a);
+  const meterB = strengthMeter(b);
   const label = h('small', { class: 'muted' }, t('pw.hint'));
+  const match = h('small', { class: 'match', 'aria-live': 'polite' });
+  const updateMatch = () => {
+    if (!b.value) { match.textContent = ''; match.className = 'match'; return; }
+    const same = a.value === b.value;
+    match.textContent = same ? `✓ ${t('pw.matches')}` : `✗ ${t('pw.noMatch')}`;
+    match.className = `match ${same ? 'ok' : 'error'}`;
+  };
+  a.addEventListener('input', updateMatch);
+  b.addEventListener('input', updateMatch);
+  let shown = false;
+  const revealBtn = h('button', { type: 'button', class: 'ghost small', 'aria-pressed': 'false' }, icon('eye'), h('span', {}, t('form.show')));
+  const setShown = (on) => {
+    shown = on;
+    a.type = b.type = on ? 'text' : 'password';
+    revealBtn.setAttribute('aria-pressed', String(on));
+    revealBtn.lastChild.textContent = on ? t('form.hide') : t('form.show');
+  };
+  revealBtn.addEventListener('click', () => setShown(!shown));
+  const genNote = h('p', { class: 'warn small hidden', role: 'status' }, t('pw.generatedNote'));
+  const genBtn = h('button', { type: 'button', class: 'ghost small' }, icon('refresh'), h('span', {}, t('pw.generate')));
+  genBtn.addEventListener('click', () => {
+    const { password } = generateMasterPassword();
+    a.value = password;
+    b.value = password;
+    setShown(true);
+    genNote.classList.remove('hidden');
+    a.dispatchEvent(new Event('input'));
+    b.dispatchEvent(new Event('input'));
+    a.focus();
+    a.select();
+  });
+  /** Form rows in order: field, strength, hint, tools, confirmation, its strength, match. */
+  const render = (labelA, labelB) => [
+    h('label', {}, labelA, a), meter, label,
+    h('div', { class: 'row wrap' }, genBtn, revealBtn), genNote,
+    h('label', {}, labelB, b), meterB, match,
+  ];
   const check = async () => {
     if (a.value.length < MASTER_MIN_LENGTH) throw new Error(t('pw.tooShort'));
     if (a.value !== b.value) throw new Error(t('pw.mismatch'));
@@ -371,7 +419,7 @@ function passwordPair(autocomplete = 'new-password') {
     if (r.score < MASTER_MIN_SCORE) throw new Error(t('pw.tooWeak'));
     return a.value;
   };
-  return { a, b, meter, label, check };
+  return { a, b, meter, label, check, render };
 }
 
 function viewInit() {
@@ -394,8 +442,7 @@ function viewInit() {
   } },
     h('p', {}, t('init.step2')),
     h('p', { class: 'warn' }, t('init.warn')),
-    h('label', {}, t('common.masterPassword'), pw.a), pw.meter, pw.label,
-    h('label', {}, t('init.confirm'), pw.b),
+    ...pw.render(t('common.masterPassword'), t('init.confirm')),
     btn,
   );
   mount(shell(brand(t('init.title')), form, footer()));
@@ -457,8 +504,7 @@ function viewEmergencyReset() {
   } },
     h('p', {}, t('ek.resetIntro')),
     h('label', {}, t('ek.keyLabel'), key),
-    h('label', {}, t('set.pwNew'), pw.a), pw.meter, pw.label,
-    h('label', {}, t('set.pwNewConfirm'), pw.b),
+    ...pw.render(t('set.pwNew'), t('set.pwNewConfirm')),
     btn,
     h('button', { type: 'button', class: 'linkbtn', onclick: viewUnlock }, t('common.back')),
   );
@@ -468,6 +514,7 @@ function viewEmergencyReset() {
 async function logout() {
   stopTicker();
   V.lock();
+  clearGeneratorHistory();
   try { await post('/api/logout'); } catch { /* ignore */ }
   route();
 }
@@ -549,6 +596,7 @@ function viewVault() {
     h('div', { class: 'search' }, icon('search'), search),
     h('div', { class: 'actions' },
       h('button', { class: 'primary add-inline', type: 'button', onclick: openAdd }, icon('plus'), h('span', {}, t('common.add'))),
+      iconBtn('key', t('gen.toolTitle'), () => openGenerator(ctx)),
       iconBtn('help', t('common.help'), () => openHelp()),
       iconBtn('settings', t('common.settings'), viewSettings),
       iconBtn('lock', t('common.lock'), () => lockNow()),
@@ -578,11 +626,11 @@ function viewVault() {
       .filter((e) => !q || (e.data && `${e.data.issuer} ${e.data.label}`.toLowerCase().includes(q)))
       .sort((a, b) => (a.data?.issuer || '').localeCompare(b.data?.issuer || '', coll) || (a.data?.label || '').localeCompare(b.data?.label || '', coll));
     if (!V.state.entries.length) {
-      list.replaceChildren(h('li', { class: 'empty' }, t('vault.empty'),
+      setChildren(list, h('li', { class: 'empty' }, t('vault.empty'),
         isFreeTier() ? h('br') : null, isFreeTier() ? h('small', {}, t('vault.emptyFree', { limit: status.entryLimit })) : null));
       return;
     }
-    list.replaceChildren(...items.map((e) => {
+    setChildren(list, ...items.map((e) => {
       if (e.error) {
         return h('li', { class: 'entry broken' }, h('div', {}, h('strong', {}, t('vault.broken')), h('small', { class: 'muted' }, t('vault.brokenSub'))),
           h('button', { class: 'ghost', type: 'button', onclick: async () => {
@@ -810,7 +858,7 @@ async function viewSettings() {
   async function loadPasskeys() {
     try {
       const creds = await get('/api/credentials');
-      passkeys.replaceChildren(...creds.map((c) => h('li', {},
+      setChildren(passkeys, ...creds.map((c) => h('li', {},
         h('div', {},
           h('strong', {}, c.name), c.current ? h('span', { class: 'tag' }, t('set.current')) : null,
           c.backedUp ? h('span', { class: 'tag' }, t('set.synced')) : null,
@@ -836,7 +884,7 @@ async function viewSettings() {
   async function loadEvents() {
     try {
       const list = await get('/api/events');
-      events.replaceChildren(...list.map((ev) => h('li', { class: ev.type.includes('fail') || ev.type.includes('unknown') ? 'bad' : null },
+      setChildren(events, ...list.map((ev) => h('li', { class: ev.type.includes('fail') || ev.type.includes('unknown') ? 'bad' : null },
         h('span', {}, t(`ev.${ev.type}`) === `ev.${ev.type}` ? ev.type : t(`ev.${ev.type}`), ev.detail ? h('span', { class: 'muted' }, ` · ${ev.detail}`) : null),
         h('small', { class: 'muted' }, `${fmtDate(ev.at)} · ${ev.ip || ''}`))));
     } catch (e) { report(e); }
@@ -943,8 +991,7 @@ async function viewSettings() {
     });
   } },
     h('label', {}, t('set.pwCurrent'), pwCur),
-    h('label', {}, t('set.pwNew'), pwNew.a), pwNew.meter, pwNew.label,
-    h('label', {}, t('set.pwNewConfirm'), pwNew.b),
+    ...pwNew.render(t('set.pwNew'), t('set.pwNewConfirm')),
     pwBtn,
   );
 

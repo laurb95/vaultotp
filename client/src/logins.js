@@ -140,3 +140,6 @@ export function generatePassphrase({ words = 5, separator = '-', capitalize = tr
 }
 
 export const WORDLIST_SIZE = WORDS.length;
+
+/** Master password suggestion: 6 random EFF words + a number (~80 bits). Always meets the master policy. */
+export const generateMasterPassword = () => generatePassphrase({ words: 6, separator: '-', capitalize: true, number: true });
