@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Updates a VaultOTP server to a signed release from GitHub.
 #
-#   deploy/update.sh [vX.Y.Z|latest] [private|hosted]
+#   deploy/update.sh [vX.Y.Z|latest] [private|hosted|proxied]
+#   (proxied = app only, behind an existing reverse proxy; deploy/proxied/)
 #
 # Steps (stops at the first failure, the running server stays untouched until step 5):
 #   1. fetch tags from GitHub, pick the release (default: newest), refuse downgrades
@@ -23,7 +24,8 @@ cd "$ROOT"
 case "$MODE" in
   private) COMPOSE=deploy/docker-compose.yml; ENVFILE=.env ;;
   hosted)  COMPOSE=deploy/hosted/docker-compose.yml; ENVFILE=.env.hosted ;;
-  *) echo "mode must be private or hosted"; exit 2 ;;
+  proxied) COMPOSE=deploy/proxied/docker-compose.yml; ENVFILE=.env.hosted ;;
+  *) echo "mode must be private, hosted or proxied"; exit 2 ;;
 esac
 [ -f "$ENVFILE" ] || { echo "$ENVFILE not found"; exit 2; }
 ORIGIN="$(grep -E '^ORIGIN=' "$ENVFILE" | cut -d= -f2- | tr -d '"')"
@@ -63,7 +65,9 @@ fi
 
 echo "==> 5. building and restarting (the build verifies the code against the signature)"
 "${DC[@]}" build --build-arg GIT_COMMIT="$COMMIT" app
-"${DC[@]}" run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+if [ "$MODE" != proxied ]; then
+  "${DC[@]}" run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+fi
 "${DC[@]}" up -d
 
 echo "==> 6. verifying the live instance"

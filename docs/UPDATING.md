@@ -90,7 +90,7 @@ Tell them in advance; they then choose "Accept the current state".
 ## 6. Release key
 
 Releases are signed with the Ed25519 key in `release-key.json` (keyId
-`f45b1f99bf1229b4`). The private key exists only as the GitHub secret
+`748d9fab8dba391b`). The private key exists only as the GitHub secret
 `MANIFEST_SIGNING_KEY` (write-only: nobody can read it back, not even the owner).
 If it is ever lost or exposed, generate a new pair with
 `node scripts/release-keygen.js <file>`, set the secret from that file

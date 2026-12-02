@@ -92,7 +92,7 @@ exact un rollback. Anunță-i dinainte; ei aleg apoi „Acceptă starea curentă
 ## 6. Cheia de release
 
 Versiunile sunt semnate cu cheia Ed25519 din `release-key.json` (keyId
-`f45b1f99bf1229b4`). Cheia privată există doar ca secret GitHub
+`748d9fab8dba391b`). Cheia privată există doar ca secret GitHub
 `MANIFEST_SIGNING_KEY` (doar scriere: nimeni nu o poate citi înapoi, nici
 proprietarul). Dacă se pierde sau este expusă, generează o pereche nouă cu
 `node scripts/release-keygen.js <fișier>`, setează secretul din fișier

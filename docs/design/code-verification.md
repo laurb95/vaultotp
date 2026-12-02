@@ -24,7 +24,7 @@ Three layers, each usable on its own:
   The private key lives only in the GitHub Actions secret `MANIFEST_SIGNING_KEY`
   (write-only); it is never printed, logged or committed, and the file it was
   generated into is deleted after the secret is set.
-- The public key is committed in `release-key.json` (keyId `f45b1f99bf1229b4`) and
+- The public key is committed in `release-key.json` (keyId `748d9fab8dba391b`) and
   embedded in the extension. The signature file `build-manifest.sig` is
   `{"alg":"Ed25519","keyId":"…","sig":"<base64url>"}`.
 - The release also gets a Sigstore build-provenance attestation
