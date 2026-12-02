@@ -56,6 +56,9 @@ for (let i = 0; ; i++) {
   await new Promise((r) => setTimeout(r, 100));
 }
 
+// Cloudflare free plan (Bot Fight Mode) appends this kind of inline snippet; it is inert under the CSP.
+const CF_SNIPPET = "<script>(function(){var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=x';var a=document.createElement('script');a.src=u;document.head.appendChild(a)})();</script>";
+
 // ---------------------------------------------------------------- "compromised server" proxy
 let mode = 'genuine';
 const proxy = http.createServer((req, res) => {
@@ -83,6 +86,10 @@ const proxy = http.createServer((req, res) => {
       if (mode === 'weak-csp' && headers['content-security-policy']) headers['content-security-policy'] = headers['content-security-policy'].replace("script-src 'self'", "script-src 'self' 'unsafe-inline'");
       if (mode === 'extra-script' && (p === '/' || p === '/index.html')) body = Buffer.from(body.toString().replace('</head>', '<script type="module" src="/evil.js"></script></head>'));
       if (mode === 'no-cache-js' && p.endsWith('.js')) headers['cache-control'] = 'no-store';
+      const isHtml = p === '/' || p === '/index.html';
+      if (mode.startsWith('cf-jsd') && isHtml) body = Buffer.from(body.toString().replace('</body>', `${CF_SNIPPET}</body>`));
+      if (mode === 'cf-jsd-nonce' && isHtml) headers['content-security-policy'] = headers['content-security-policy'].replace("script-src 'self' 'wasm-unsafe-eval'", "script-src 'self' 'wasm-unsafe-eval' 'nonce-abc'");
+      if (mode === 'inline-script' && isHtml) body = Buffer.from(body.toString().replace('</body>', '<script>window.__evil=1</script></body>'));
       res.writeHead(r.statusCode, headers).end(body);
     });
   });
@@ -176,6 +183,22 @@ try {
   await expectAlarm('tamper-chunk', /modified file: \/chunks\/zx-/, { until: (r) => r && !r.ok, action: async (page) => {
     await page.evaluate(async (c) => { await import(`/${c}`).catch(() => null); }, chunk);
   } });
+
+  step('Cloudflare JavaScript Detections snippet (inert under the CSP): still verified');
+  mode = 'cf-jsd';
+  v = await visit();
+  assert.equal(v.r?.ok, true, JSON.stringify(v.r));
+  assert.equal(v.alarm, 0);
+  assert.equal(await v.page.evaluate(() => window.__CF$cv$params === undefined && !document.querySelector('script[src*="challenge-platform"]')), true, 'the snippet never ran');
+  await v.page.close();
+
+  step('attack: same snippet with a CSP nonce that would let inline code run → alarm');
+  mode = 'cf-jsd-nonce';
+  await expectAlarm('cf-jsd-nonce', /nonce-abc/);
+
+  step('attack: any other inline script → alarm');
+  mode = 'inline-script';
+  await expectAlarm('inline-script', /inline script|modified file: index\.html|inline <script>/);
 
   step('back to genuine: verified again');
   mode = 'genuine';

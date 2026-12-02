@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { cspProblems, htmlProblems, compareVersions } from '../shared/policy.js';
+import { cspProblems, htmlProblems, compareVersions, stripCloudflareInjection } from '../shared/policy.js';
 import { verifyRelease } from '../shared/release-sig.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -37,6 +37,7 @@ function fetcher(origin, fetchImpl) {
  */
 export async function verifyInstance(origin, local, fetchImpl = globalThis.fetch) {
   const problems = [];
+  const notes = [];
   const get = fetcher(origin, fetchImpl);
 
   // 1. Every file of the trusted manifest must be served byte-for-byte.
@@ -45,20 +46,28 @@ export async function verifyInstance(origin, local, fetchImpl = globalThis.fetch
     let got;
     try { got = await get(urlPath); } catch (e) { problems.push(`${file}: fetch failed (${e.message})`); continue; }
     if (!got.res.ok) { problems.push(`${file}: HTTP ${got.res.status}`); continue; }
-    const actual = sha(got.body);
+    let body = got.body;
+    if (file === 'index.html') {
+      const s = stripCloudflareInjection(body.toString('utf8'));
+      if (s.removed) {
+        notes.push(`ignored ${s.removed} Cloudflare JavaScript Detections snippet(s) in index.html (inline, blocked by the CSP)`);
+        body = Buffer.from(s.html, 'utf8');
+      }
+    }
+    const actual = sha(body);
     if (actual !== expected) problems.push(`${file}: hash mismatch (live ${actual.slice(0, 19)}… ≠ expected ${expected.slice(0, 19)}…)`);
   }
 
   // 2. The HTML may only load scripts/styles that are part of the build.
   const { res, body } = await get('/');
-  problems.push(...htmlProblems(body.toString('utf8'), local.files));
+  problems.push(...htmlProblems(stripCloudflareInjection(body.toString('utf8')).html, local.files));
 
   // 3. Security headers.
   problems.push(...cspProblems(res.headers.get('content-security-policy') || ''));
   if (!/max-age=\d{7,}/.test(res.headers.get('strict-transport-security') || '') && origin.startsWith('https:')) problems.push('HSTS missing or too short');
   if (res.headers.get('x-content-type-options') !== 'nosniff') problems.push('X-Content-Type-Options: nosniff missing');
 
-  return { ok: problems.length === 0, problems, checked: Object.keys(local.files).length };
+  return { ok: problems.length === 0, problems, notes, checked: Object.keys(local.files).length };
 }
 
 /**
@@ -114,6 +123,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
   if (r.ok) {
     console.log(`OK: ${origin} serves exactly ${what}; security headers in place.`);
+    for (const n of r.notes || []) console.log(`  note: ${n}`);
   } else {
     console.error(`PROBLEM on ${origin}:`);
     for (const p of r.problems) console.error(`  - ${p}`);

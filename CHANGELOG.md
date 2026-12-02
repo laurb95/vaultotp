@@ -5,6 +5,28 @@ releases are git tags `vX.Y.Z` with a signed GitHub Release (see
 [docs/UPDATING.md](docs/UPDATING.md)). **Security** marks changes that fix or reduce
 a risk.
 
+## [2.0.1] - 2026-12-02
+
+### Fixed
+- Code verification (`verify-instance` and the VaultOTP Verify extension) failed on
+  instances behind Cloudflare's free plan: Bot Fight Mode appends an inline
+  "JavaScript Detections" snippet before `</body>` that cannot be turned off per
+  hostname. Exactly that snippet (inline, no attributes, `/cdn-cgi/challenge-platform/`,
+  right before `</body>`) is now removed before hashing `index.html`, and reported as
+  a note. It is inert: the release CSP blocks inline scripts.
+
+### Security
+- To keep any tolerated inline script inert, the CSP check is stricter: `script-src`
+  must be exactly `'self' 'wasm-unsafe-eval'`; nonces, hashes, `'unsafe-hashes'`,
+  `'strict-dynamic'`, `script-src-elem`/`script-src-attr` and multiple policies are
+  refused. Any other inline script, a snippet with attributes or elsewhere in the
+  page still fails verification.
+- The client code is unchanged from 2.0.0.
+
+### Upgrade notes
+- `deploy/update.sh v2.0.1 <mode>`; install the 2.0.1 extension (the 2.0.0 extension
+  warns on Cloudflare free-plan sites).
+
 ## [2.0.0] - 2026-12-01
 
 Removes the three residual risks listed in the 1.x security review as far as a web

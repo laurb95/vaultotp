@@ -82,6 +82,21 @@ turns red, and the popup lists every problem.
 | Extra `<script>` injected into the HTML | `not in the signed release` / `modified file: index.html` |
 | Caching disabled to avoid the check | `cannot verify … not in the browser cache` |
 
+## Cloudflare free plan (2.0.1)
+
+Cloudflare's Bot Fight Mode (free plan) appends an inline "JavaScript Detections"
+`<script>` right before `</body>` and offers no per-hostname switch. Both verifiers
+remove exactly that snippet (inline, no attributes, contains
+`/cdn-cgi/challenge-platform/`, immediately before `</body>`) before hashing
+`index.html`, and the extension accepts only that inline script in the live DOM.
+This is safe only because the page's CSP is verified at the same time and must make
+every inline script inert: `script-src` exactly `'self' 'wasm-unsafe-eval'`, no
+nonces, hashes, `'unsafe-hashes'`, `'strict-dynamic'`, `script-src-elem/attr` or
+additional policies. Every other byte of the page must still match the signed
+release. Tests: `test/pentest.test.js` (tolerated and refused variants),
+`e2e/extension.js` (snippet verified and never executed; same snippet with a nonce
+and any other inline script raise the alarm).
+
 ## Limits (stated honestly)
 
 - **Detection, not prevention.** The page's own scripts start running before the
