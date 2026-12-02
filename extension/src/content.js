@@ -2,7 +2,7 @@
 // Verifies, on every page load, that the code the browser runs is exactly an
 // official signed release. See docs/design/code-verification.md.
 import { verifyRelease, sha256Hex } from '../../shared/release-sig.js';
-import { htmlProblems, compareVersions, cspProblems } from '../../shared/policy.js';
+import { htmlProblems, compareVersions, cspProblems, stripCloudflareInjection, isCloudflareInjection } from '../../shared/policy.js';
 import { showAlarm } from './overlay.js';
 
 /* global __RELEASE_KEY__ */
@@ -57,7 +57,9 @@ async function verifyResource(entry) {
 
 function checkDom() {
   for (const s of document.scripts) {
-    if (!s.src) { fail('inline script in the page'); continue; }
+    // Cloudflare's inline JavaScript Detections snippet is inert under the release
+    // CSP (checked in step 4); any other inline script fails.
+    if (!s.src) { if (!(isCloudflareInjection(s.textContent) && s.attributes.length === 0)) fail('inline script in the page'); continue; }
     const u = new URL(s.src, location.href);
     if (u.origin !== location.origin || !(u.pathname.replace(/^\//, '') in manifest.files)) fail(`script not in the signed release: ${s.src}`);
   }
@@ -106,9 +108,9 @@ async function run() {
 
   // 3. The HTML document: freshly fetched copy and the live DOM.
   try {
-    const html = await bytes('/', { cache: 'no-store' });
-    if ((await sha256Hex(html)) !== manifest.files['index.html']) fail('modified file: index.html');
-    for (const p of htmlProblems(new TextDecoder().decode(html), manifest.files)) fail(p);
+    const html = stripCloudflareInjection(new TextDecoder().decode(await bytes('/', { cache: 'no-store' }))).html;
+    if ((await sha256Hex(new TextEncoder().encode(html))) !== manifest.files['index.html']) fail('modified file: index.html');
+    for (const p of htmlProblems(html, manifest.files)) fail(p);
   } catch (e) {
     fail(`cannot download index.html (${e.message})`);
   }

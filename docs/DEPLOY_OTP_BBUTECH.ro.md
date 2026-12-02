@@ -149,7 +149,8 @@ docker compose -f deploy/proxied/docker-compose.yml logs --tail=20 app
    - Rocket Loader
    - Email Address Obfuscation
    - Automatic HTTPS Rewrites
-   - Bot Fight Mode / JavaScript detections
+   - Bot Fight Mode / JavaScript detections: pe planul Free nu se pot opri pentru un
+     singur subdomeniu; dacă rămân pornite, e în regulă (vezi pasul 8)
    - Web Analytics / RUM cu injectare automată
    - Zaraz
 3. Fără reguli „Cache Everything” pentru `otp.bbutech.ro`.
@@ -162,7 +163,10 @@ De pe orice mașină cu repo-ul și Node 20+:
 node scripts/verify-instance.js https://otp.bbutech.ro --min-version 2.0.0
 ```
 
-Rezultatul trebuie să fie `OK: … signed release 2.0.0 …`. Apoi:
+Rezultatul trebuie să fie `OK: … signed release …`, urmat de nota
+`ignored 1 Cloudflare JavaScript Detections snippet(s)`. E normal pe planul Free al
+Cloudflare: Bot Fight Mode adaugă un script inline pe care CSP-ul îl blochează, iar
+verificarea (de la 2.0.1) îl ignoră doar pe acela. Apoi:
 
 - Instalează extensia **VaultOTP Verify** (`extension/README.md`). Pe
   `https://otp.bbutech.ro` iconița trebuie să arate ✓.
@@ -171,6 +175,11 @@ Rezultatul trebuie să fie `OK: … signed release 2.0.0 …`. Apoi:
 - În Setări → Activitate, IP-ul afișat trebuie să fie IP-ul tău public. Dacă vezi IP-ul
   Caddy sau unul Cloudflare, `TRUST_PROXY` sau setările din Caddy nu sunt corecte, iar
   limitele per IP nu funcționează.
+
+Decizie a proprietarului (02.12.2026): pe erp nu se folosește firewall local (ufw/nftables)
+pentru portul 5000. Rețeaua e protejată la nivel de OPNsense. Consecință acceptată: orice
+mașină din LAN poate ajunge direct la `10.1.1.4:5000` prin HTTP. Datele rămân criptate,
+iar IP-ul clientului e acceptat doar de la `10.1.1.1`.
 
 ## 9. După instalare
 
