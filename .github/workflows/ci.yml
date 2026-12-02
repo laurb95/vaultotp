@@ -43,10 +43,10 @@ jobs:
         run: docker build --build-arg GIT_COMMIT=${{ github.sha }} -t vaultotp:ci .
       - name: The image serves the app, the help pages and the build manifest
         run: |
-          docker run -d --name v --network host -e ORIGIN=http://localhost:3999 -e RP_ID=localhost -e HOST=127.0.0.1 -e PORT=3999 -e ALLOWED_CIDRS=127.0.0.1/32 -e DB_PATH=/tmp/v.db --tmpfs /tmp vaultotp:ci
+          docker run -d --name vaultotp-ci --network host -e ORIGIN=http://localhost:3999 -e RP_ID=localhost -e HOST=127.0.0.1 -e PORT=3999 -e ALLOWED_CIDRS=127.0.0.1/32 -e DB_PATH=/tmp/v.db --tmpfs /tmp vaultotp:ci
           for i in $(seq 1 30); do curl -fs http://127.0.0.1:3999/api/status >/dev/null && break; sleep 1; done
           curl -fs http://127.0.0.1:3999/ | grep -q '<script type="module" src="/app.js">'
           curl -fs http://127.0.0.1:3999/help | grep -q 'lang="ro"'
           curl -fs http://127.0.0.1:3999/build-manifest.json | grep -q '"version"'
-          docker logs v
+          docker logs vaultotp-ci
 
