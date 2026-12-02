@@ -52,7 +52,15 @@ git -c advice.detachedHead=false checkout --quiet "$TARGET"
 COMMIT="$(git rev-parse HEAD)"
 
 echo "==> 3. downloading the release signature"
-curl -fsSL --proto '=https' "https://github.com/$REPO/releases/download/$TARGET/build-manifest.sig" -o release/build-manifest.sig
+# Right after a tag is pushed, the Release workflow needs a few minutes to build,
+# test and publish; wait for it instead of failing.
+SIG_URL="https://github.com/$REPO/releases/download/$TARGET/build-manifest.sig"
+for i in $(seq 1 40); do
+  if curl -fsSL --proto '=https' "$SIG_URL" -o release/build-manifest.sig 2>/dev/null; then break; fi
+  [ "$i" = 40 ] && { echo "the release $TARGET has no signature on GitHub after 10 minutes; check the Release workflow"; exit 1; }
+  [ "$i" = 1 ] && echo "release $TARGET is not published yet (the Release workflow may still be running); waiting up to 10 minutes..."
+  sleep 15
+done
 
 echo "==> 4. backing up the database"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
