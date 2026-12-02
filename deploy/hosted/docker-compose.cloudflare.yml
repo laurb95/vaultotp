@@ -1,0 +1,10 @@
+# Overlay for an instance behind Cloudflare:
+#   docker compose -f deploy/hosted/docker-compose.yml -f deploy/hosted/docker-compose.cloudflare.yml up -d
+# (deploy/update.sh adds it automatically when .env.hosted has BEHIND_CLOUDFLARE=1)
+services:
+  caddy:
+    volumes:
+      - ./Caddyfile.cloudflare:/etc/caddy/Caddyfile:ro
+      - ./origin:/etc/caddy/origin:ro
+      - caddy-data:/data
+      - caddy-config:/config

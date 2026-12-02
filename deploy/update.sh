@@ -27,6 +27,11 @@ case "$MODE" in
 esac
 [ -f "$ENVFILE" ] || { echo "$ENVFILE not found"; exit 2; }
 ORIGIN="$(grep -E '^ORIGIN=' "$ENVFILE" | cut -d= -f2- | tr -d '"')"
+DC=(docker compose -f "$COMPOSE")
+if [ "$MODE" = hosted ] && grep -qE '^BEHIND_CLOUDFLARE=1' "$ENVFILE"; then
+  DC+=(-f deploy/hosted/docker-compose.cloudflare.yml)
+  [ -f deploy/hosted/origin/cert.pem ] && [ -f deploy/hosted/origin/key.pem ] || { echo "BEHIND_CLOUDFLARE=1 but deploy/hosted/origin/{cert,key}.pem are missing"; exit 2; }
+fi
 
 echo "==> 1. fetching releases from github.com/$REPO"
 git fetch --tags --force origin
@@ -49,23 +54,24 @@ curl -fsSL --proto '=https' "https://github.com/$REPO/releases/download/$TARGET/
 
 echo "==> 4. backing up the database"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-if docker compose -f "$COMPOSE" ps --status running app | grep -q app; then
-  docker compose -f "$COMPOSE" exec -T app node --input-type=module -e \
+if "${DC[@]}" ps --status running app | grep -q app; then
+  "${DC[@]}" exec -T app node --input-type=module -e \
     "import D from 'better-sqlite3'; const db = new D('/data/vaultotp.db', { readonly: true }); await db.backup('/data/backup-$STAMP.db'); console.log('backup: /data/backup-$STAMP.db (in the data volume)');"
 else
   echo "app is not running; skipping the online backup"
 fi
 
 echo "==> 5. building and restarting (the build verifies the code against the signature)"
-docker compose -f "$COMPOSE" build --build-arg GIT_COMMIT="$COMMIT" app
-docker compose -f "$COMPOSE" up -d app
+"${DC[@]}" build --build-arg GIT_COMMIT="$COMMIT" app
+"${DC[@]}" run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+"${DC[@]}" up -d
 
 echo "==> 6. verifying the live instance"
 for _ in $(seq 1 30); do curl -fsS "$ORIGIN/api/status" >/dev/null 2>&1 && break; sleep 1; done
-if command -v node >/dev/null; then
+if command -v node >/dev/null && [ "$(node -p "process.versions.node.split('.')[0]")" -ge 20 ]; then
   node scripts/verify-instance.js "$ORIGIN" --min-version "${TARGET#v}"
 else
-  echo "node is not installed on the host: verify from any machine with"
+  echo "Node 20+ is not installed on the host: verify from any machine with the repository:"
   echo "  node scripts/verify-instance.js $ORIGIN --min-version ${TARGET#v}"
 fi
 echo "==> updated to $TARGET ($COMMIT)"
