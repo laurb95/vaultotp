@@ -37,6 +37,7 @@ application allows. Database schema v3 → v4 (automatic, in place).
   the signature, back up the database, verified build, restart, live check) and
   [docs/UPDATING.md](docs/UPDATING.md) / [RO](docs/UPDATING.ro.md).
 - `STATIC_DIR` to serve a client build from another directory.
+- Deployment behind Cloudflare: `Caddyfile.cloudflare` (Origin Certificate, CF-Connecting-IP trusted only from Cloudflare ranges, non-Cloudflare requests dropped), compose overlay, nftables rules, runbook for otp.bbutech.ro.
 - Help sections "The vault data does not match" and "Maximum security" (EN/RO).
 
 ### Changed

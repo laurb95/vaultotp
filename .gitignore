@@ -7,3 +7,4 @@ data/
 .env.hosted
 release/*.sig
 extension/dist/
+deploy/hosted/origin/*.pem

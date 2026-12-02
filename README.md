@@ -148,6 +148,8 @@ See [docs/UPDATING.md](docs/UPDATING.md): `deploy/update.sh latest private`.
 
 ## Public free tier (e.g. otp.bbutech.ro)
 
+Behind Cloudflare (proxied DNS): set `BEHIND_CLOUDFLARE=1` in `.env.hosted`, put a Cloudflare Origin Certificate in `deploy/hosted/origin/`, use `deploy/hosted/nftables-cloudflare.conf`, and turn off every Cloudflare feature that rewrites HTML/JS. Step by step for otp.bbutech.ro: [docs/DEPLOY_OTP_BBUTECH.ro.md](docs/DEPLOY_OTP_BBUTECH.ro.md).
+
 ```bash
 cp .env.hosted.example .env.hosted   # edit domain, links, limits
 docker compose -f deploy/hosted/docker-compose.yml up -d --build
