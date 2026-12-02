@@ -689,3 +689,14 @@ test('legal pages exist only with LEGAL_PAGES=1, and the links follow', async ()
     assert.equal((await a.inject({ method: 'GET', url: '/api/status' })).json().links.privacy, 'https://example.com/p', 'an explicit URL wins');
   });
 });
+
+test('regression: the Docker build copies every file the client build reads (2.1.0 failed on docs/)', async () => {
+  const fs = await import('node:fs');
+  const { PAGE_SOURCES } = await import('../scripts/build-pages.js');
+  const docker = fs.readFileSync(new URL('../Dockerfile', import.meta.url), 'utf8');
+  const copied = [...docker.matchAll(/^COPY\s+(?!--from)(.+?)\s+(\S+)\s*$/gm)].flatMap((m) => m[1].split(/\s+/)).map((x) => x.replace(/^\.\//, '').replace(/\/$/, ''));
+  const covered = (f) => copied.some((c) => f === c || f.startsWith(`${c}/`));
+  for (const f of [...PAGE_SOURCES, 'client/src/main.js', 'client/index.html', 'scripts/build-client.js', 'scripts/build-pages.js', 'shared/policy.js', 'release-key.json', 'package.json']) {
+    assert.ok(covered(f), `Dockerfile does not copy ${f}`);
+  }
+});

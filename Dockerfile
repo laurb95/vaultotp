@@ -8,6 +8,8 @@ COPY client ./client
 COPY scripts ./scripts
 COPY server ./server
 COPY shared ./shared
+# The /help pages are built from the user guides.
+COPY docs/USER_GUIDE.md docs/USER_GUIDE.ro.md ./docs/
 COPY release ./release
 COPY release-key.json ./
 # The commit is part of the build manifest; it must match the release tag's commit

@@ -5,6 +5,16 @@ releases are git tags `vX.Y.Z` with a signed GitHub Release (see
 [docs/UPDATING.md](docs/UPDATING.md)). **Security** marks changes that fix or reduce
 a risk.
 
+## [2.1.1] - 2026-12-02
+
+### Fixed
+- The Docker image could not be built in 2.1.0: the `/help` pages are generated from
+  `docs/USER_GUIDE*.md`, which the Dockerfile did not copy. Regression checks: a unit
+  test that the Dockerfile copies every build input, and a CI job that builds the
+  production image and checks that it serves the app, `/help` and the manifest.
+- `deploy/update.sh` waits up to 10 minutes for the release signature right after a
+  tag is pushed, instead of failing with a 404 while the Release workflow runs.
+
 ## [2.1.0] - 2026-12-02
 
 ### Added

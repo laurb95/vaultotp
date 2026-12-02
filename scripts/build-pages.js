@@ -79,6 +79,9 @@ ${body}</main>
 `;
 }
 
+/** Repository files the pages are built from (the Dockerfile must copy them; a test checks it). */
+export const PAGE_SOURCES = ['docs/USER_GUIDE.ro.md', 'docs/USER_GUIDE.md', 'client/pages/legal/privacy.ro.md', 'client/pages/legal/terms.ro.md', 'client/pages/pages.css'];
+
 /** Builds the pages into `out`. Returns the list of written files (relative). */
 export function buildPages(root, out) {
   const written = [];
