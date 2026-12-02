@@ -7,7 +7,7 @@ does not. Design and limits: [docs/design/code-verification.md](../docs/design/c
 ## What it checks
 
 1. the Ed25519 signature of `build-manifest.json` against the release key built into
-   the extension (keyId `f45b1f99bf1229b4`);
+   the extension (keyId `748d9fab8dba391b`);
 2. that the version is not older than one this site already served (downgrade);
 3. the HTML page and every script/stylesheet the page actually ran (read back from
    the browser cache, hashed, compared with the signed manifest), including files
