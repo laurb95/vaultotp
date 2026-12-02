@@ -167,6 +167,21 @@ const CONTENT = {
       ],
     },
     {
+      id: 'generator',
+      title: 'Generatorul de parole',
+      body: [
+        p('Butonul cu cheie din bara seifului deschide generatorul. Parolele sunt create în browser, cu un generator criptografic, și nu ajung nicăieri.'),
+        ul(
+          [b('Ușor de pronunțat'), ': doar litere.'],
+          [b('Ușor de citit'), ': fără caractere care se confundă (l, 1, O, 0).'],
+          [b('Toate caracterele'), ': litere, cifre și simboluri, după bifele alese.'],
+          [b('Frază'), ': cuvinte aleatoare, ușor de ținut minte și de tastat.'],
+        ),
+        p('Lungimea se alege între 8 și 99 de caractere. Istoricul arată doar parolele copiate sau folosite de la ultima deblocare și se șterge când seiful se blochează.'),
+        p('La crearea seifului și la schimbarea parolei master, „Generează o parolă master” propune o frază de 6 cuvinte care respectă cerințele. Notează-o înainte să continui.'),
+      ],
+    },
+    {
       id: 'rollback',
       title: 'Avertismentul „datele seifului nu corespund”',
       body: [
@@ -376,6 +391,21 @@ const CONTENT = {
           [b('Master password for every password'), ' shown or copied from the manager.'],
         ),
         note('Before turning it on, add at least two device-bound passkeys (for example two security keys) and keep your recovery code. You turn it on while signed in with such a passkey.'),
+      ],
+    },
+    {
+      id: 'generator',
+      title: 'Password generator',
+      body: [
+        p('The key button in the vault toolbar opens the generator. Passwords are created in your browser with a cryptographic random generator and are never sent anywhere.'),
+        ul(
+          [b('Easy to say'), ': letters only.'],
+          [b('Easy to read'), ': no look-alike characters (l, 1, O, 0).'],
+          [b('All characters'), ': letters, digits and symbols, as ticked.'],
+          [b('Passphrase'), ': random words, easy to remember and type.'],
+        ),
+        p('Length goes from 8 to 99 characters. The history only shows passwords you copied or used since the last unlock, and it is erased when the vault locks.'),
+        p('When you create the vault or change the master password, "Generate a master password" suggests a 6-word passphrase that meets the requirements. Write it down before you continue.'),
       ],
     },
     {

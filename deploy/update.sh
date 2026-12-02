@@ -58,7 +58,7 @@ echo "==> 4. backing up the database"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 if "${DC[@]}" ps --status running app | grep -q app; then
   "${DC[@]}" exec -T app node --input-type=module -e \
-    "import D from 'better-sqlite3'; const db = new D('/data/vaultotp.db', { readonly: true }); await db.backup('/data/backup-$STAMP.db'); console.log('backup: /data/backup-$STAMP.db (in the data volume)');"
+    "import D from 'better-sqlite3'; import fs from 'node:fs'; const db = new D('/data/vaultotp.db', { readonly: true }); await db.backup('/data/backup-$STAMP.db'); console.log('backup: /data/backup-$STAMP.db (in the data volume)'); const old = Date.now() - (Number(process.env.BACKUP_RETENTION_DAYS) || 7) * 864e5; for (const f of fs.readdirSync('/data')) if (/^backup-.*\\.db$/.test(f) && fs.statSync('/data/' + f).mtimeMs < old) { fs.rmSync('/data/' + f); console.log('expired backup removed: ' + f); }"
 else
   echo "app is not running; skipping the online backup"
 fi

@@ -18,6 +18,19 @@ export function h(tag, props, ...children) {
   return el;
 }
 
+/**
+ * Replaces an element's children with the same rules as h(): null, undefined and
+ * false are skipped. (Plain replaceChildren() turns null into the text "null".)
+ */
+export function setChildren(el, ...children) {
+  el.replaceChildren();
+  for (const c of children.flat(Infinity)) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
 export const $ = (sel, root = document) => root.querySelector(sel);
 
 const SVG = 'http://www.w3.org/2000/svg';

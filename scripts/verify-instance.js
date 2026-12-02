@@ -45,6 +45,7 @@ export async function verifyInstance(origin, local, fetchImpl = globalThis.fetch
     const urlPath = file === 'index.html' ? '/' : `/${file}`;
     let got;
     try { got = await get(urlPath); } catch (e) { problems.push(`${file}: fetch failed (${e.message})`); continue; }
+    if (got.res.status === 404 && (local.optional || []).some((pre) => file.startsWith(pre))) { notes.push(`${file}: not served (optional)`); continue; }
     if (!got.res.ok) { problems.push(`${file}: HTTP ${got.res.status}`); continue; }
     let body = got.body;
     if (file === 'index.html') {

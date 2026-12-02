@@ -5,6 +5,39 @@ releases are git tags `vX.Y.Z` with a signed GitHub Release (see
 [docs/UPDATING.md](docs/UPDATING.md)). **Security** marks changes that fix or reduce
 a risk.
 
+## [2.1.0] - 2026-12-02
+
+### Added
+- **Local pages served by the app**, without JavaScript and part of the signed build:
+  `/help` and `/help/en` (the user guides), and, with `LEGAL_PAGES=1`, `/privacy` and
+  `/terms` (the otp.bbutech.ro operator's privacy policy and terms; the footer and the
+  sign-up form link to them by default). Other operators keep `LEGAL_PAGES=0` and set
+  `PRIVACY_URL` / `TERMS_URL`. The manifest marks `legal/` as optional: an instance
+  may not serve it, but if it does, it must match the signed hash.
+- **Master password generator** ("Generate a master password") when creating the
+  vault, changing the master password and resetting it with the emergency key: a
+  6-word EFF passphrase with a digit (~80 bits), always meeting the master policy.
+- **Live feedback on the confirmation field**: its own strength meter and a live
+  "match / no match yet" indicator; show/hide for both fields.
+- **Password generator tool** (key button in the vault toolbar), LastPass-style:
+  "easy to say", "easy to read", "all characters" presets, length 8–99, character
+  sets, passphrases (3–12 words, separator), copy, regenerate, strength, and a
+  session-only history of copied/used passwords that is erased on lock. The same
+  generator is used in the login form.
+- `docs/SECURITY_TESTING.md` / `.ro.md`: a short, non-technical overview of how security is tested, linked from the user guides and `/help`.
+- `update.sh` deletes its own database backups after 7 days (`BACKUP_RETENTION_DAYS`),
+  matching the privacy policy.
+
+### Fixed
+- Login details showed the text "null" for empty notes and an empty history (DOM `replaceChildren` with null children). All child replacement now goes through `setChildren()`, which skips empty values like `h()`; E2E regression check.
+
+### Changed
+- `PRIVACY_URL` / `TERMS_URL` may be omitted when `LEGAL_PAGES=1`.
+
+### Upgrade notes (otp.bbutech.ro)
+- In `.env.hosted`: remove `PRIVACY_URL` and `TERMS_URL`, add `LEGAL_PAGES=1`, then
+  `deploy/update.sh v2.1.0 proxied`.
+
 ## [2.0.1] - 2026-12-02
 
 ### Fixed

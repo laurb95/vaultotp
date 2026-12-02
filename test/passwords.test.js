@@ -2,11 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { _forceLang } from '../client/src/i18n.js';
-import { normalizeLogin, applyLoginEdit, normalizeUrl, loginKey, generatePassword, generatePassphrase, randomInt, CHARSETS, WORDLIST_SIZE } from '../client/src/logins.js';
+import { normalizeLogin, applyLoginEdit, normalizeUrl, loginKey, generatePassword, generatePassphrase, generateMasterPassword, randomInt, CHARSETS, WORDLIST_SIZE } from '../client/src/logins.js';
 import WORDS from '../client/src/wordlist-eff.js';
 import { parseCsv, loginsFromCsv } from '../client/src/csv.js';
 import { countFromRange, rangeQuery, pwnedCount, _sha1Hex } from '../client/src/hibp.js';
-import { estimate, MASTER_MIN_SCORE } from '../client/src/strength.js';
+import { estimate, MASTER_MIN_SCORE, MASTER_MIN_LENGTH } from '../client/src/strength.js';
 
 _forceLang('en');
 
@@ -144,5 +144,17 @@ test('master password policy rejects common and app-related passwords', async ()
   }
   for (const strong of ['correct horse battery staple 42', 'Plumbing-Ascend-Overlying7-Rarity', 'xK9#mQ2$vL7@pR4!zT']) {
     assert.equal((await estimate(strong)).score, MASTER_MIN_SCORE, strong);
+  }
+});
+
+test('generated master passwords always meet the master policy (length, zxcvbn score 4, ~80 bits), never repeat', async () => {
+  const seen = new Set();
+  for (let i = 0; i < 40; i++) {
+    const { password, bits } = generateMasterPassword();
+    assert.ok(password.length >= MASTER_MIN_LENGTH, password);
+    assert.ok(bits >= 77, String(bits));
+    assert.equal((await estimate(password)).score, MASTER_MIN_SCORE, password);
+    assert.ok(!seen.has(password));
+    seen.add(password);
   }
 });

@@ -652,3 +652,40 @@ test('a database from a newer version is refused (rollback of the software needs
   r.db.close();
   assert.throws(() => openDb(p), /schema version 5 is not supported/);
 });
+
+// ------------------------------------------------------------------ static pages (2.1.0)
+test('help pages are served as static HTML without scripts, under the app CSP', async () => {
+  await withApp({}, async (a) => {
+    for (const [url, lang] of [['/help', 'ro'], ['/help/en', 'en']]) {
+      const r = await a.inject({ method: 'GET', url });
+      assert.equal(r.statusCode, 200, url);
+      assert.match(r.headers['content-type'], /text\/html/);
+      assert.match(r.headers['content-security-policy'], /script-src 'self' 'wasm-unsafe-eval'/);
+      assert.equal(r.headers['cache-control'], 'no-store');
+      assert.match(r.body, new RegExp(`<html lang="${lang}">`));
+      assert.doesNotMatch(r.body, /<script/i, 'no JavaScript on static pages');
+    }
+  });
+});
+
+test('legal pages exist only with LEGAL_PAGES=1, and the links follow', async () => {
+  await withApp({}, async (a) => {
+    for (const url of ['/privacy', '/terms', '/legal/privacy.html', '/legal/terms.html']) assert.equal((await a.inject({ method: 'GET', url })).statusCode, 404, url);
+    const links = (await a.inject({ method: 'GET', url: '/api/status' })).json().links;
+    assert.equal(links.privacy, null);
+    assert.equal(links.terms, null);
+  });
+  await withApp({ LEGAL_PAGES: '1' }, async (a) => {
+    for (const url of ['/privacy', '/terms']) {
+      const r = await a.inject({ method: 'GET', url });
+      assert.equal(r.statusCode, 200, url);
+      assert.match(r.body, /BBU TECH SRL/);
+      assert.doesNotMatch(r.body, /<script|DE CONFIRMAT/i);
+    }
+    const links = (await a.inject({ method: 'GET', url: '/api/status' })).json().links;
+    assert.deepEqual([links.privacy, links.terms], ['/privacy', '/terms']);
+  });
+  await withApp({ LEGAL_PAGES: '1', PRIVACY_URL: 'https://example.com/p' }, async (a) => {
+    assert.equal((await a.inject({ method: 'GET', url: '/api/status' })).json().links.privacy, 'https://example.com/p', 'an explicit URL wins');
+  });
+});

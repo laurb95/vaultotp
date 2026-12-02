@@ -1,8 +1,9 @@
 // Password manager UI (logins). Data model and crypto live in logins.js / vault.js.
-import { h, icon, modal, confirmModal, passwordModal, toast, busy, fmtDate } from './dom.js';
+import { h, icon, modal, confirmModal, passwordModal, toast, busy, fmtDate, setChildren } from './dom.js';
 import { t } from './i18n.js';
 import * as V from './vault.js';
-import { hostOf, generatePassword, generatePassphrase, LOGIN_LIMITS } from './logins.js';
+import { hostOf, LOGIN_LIMITS } from './logins.js';
+import { generatorPanel } from './generator.js';
 import { estimate, preload } from './strength.js';
 import { pwnedCount } from './hibp.js';
 
@@ -82,54 +83,6 @@ function breachButton(input, ctx) {
 }
 
 // ------------------------------------------------------------------ generator
-function generatorPanel(onUse) {
-  const state = { mode: 'passphrase', length: 20, upper: true, lower: true, digits: true, symbols: true, avoidAmbiguous: false, words: 5, separator: '-', capitalize: true, number: true };
-  const out = h('output', { class: 'genout', 'aria-live': 'polite' });
-  const bits = h('small', { class: 'muted' });
-  const regenerate = () => {
-    try {
-      const r = state.mode === 'password' ? generatePassword(state) : generatePassphrase(state);
-      out.textContent = r.password;
-      bits.textContent = t('gen.bits', { bits: r.bits });
-    } catch (e) { toast(e.message, 'error'); }
-  };
-  const opt = (key, label) => {
-    const c = h('input', { type: 'checkbox', checked: state[key] });
-    c.addEventListener('change', () => { state[key] = c.checked; regenerate(); });
-    return h('label', { class: 'check' }, c, h('span', {}, label));
-  };
-  const range = (key, min, max, label) => {
-    const val = h('span', { class: 'rangeval' }, String(state[key]));
-    const r = h('input', { type: 'range', min, max, value: String(state[key]), 'aria-label': label });
-    r.addEventListener('input', () => { state[key] = Number(r.value); val.textContent = r.value; regenerate(); });
-    return h('label', { class: 'setting' }, h('span', {}, label), h('span', { class: 'row' }, r, val));
-  };
-  const pwOpts = h('div', { class: 'stack' }, range('length', 8, 64, t('gen.length')),
-    h('div', { class: 'grid2' }, opt('upper', 'A–Z'), opt('lower', 'a–z'), opt('digits', '0–9'), opt('symbols', '!@#$'), opt('avoidAmbiguous', t('gen.ambiguous'))));
-  const ppOpts = h('div', { class: 'stack' }, range('words', 3, 10, t('gen.words')),
-    h('div', { class: 'grid2' }, opt('capitalize', t('gen.capitalize')), opt('number', t('gen.number'))));
-  const modeBtn = (mode, label) => {
-    const b = h('button', { type: 'button', class: 'seg', 'aria-pressed': String(state.mode === mode) }, label);
-    b.addEventListener('click', () => {
-      state.mode = mode;
-      for (const x of b.parentNode.children) x.setAttribute('aria-pressed', String(x === b));
-      pwOpts.classList.toggle('hidden', mode !== 'password');
-      ppOpts.classList.toggle('hidden', mode !== 'passphrase');
-      regenerate();
-    });
-    return b;
-  };
-  pwOpts.classList.add('hidden');
-  regenerate();
-  return h('div', { class: 'gen stack' },
-    h('div', { class: 'segs', role: 'group', 'aria-label': t('gen.type') }, modeBtn('passphrase', t('gen.passphrase')), modeBtn('password', t('gen.password'))),
-    out, bits, pwOpts, ppOpts,
-    h('div', { class: 'row wrap' },
-      h('button', { type: 'button', class: 'ghost', onclick: regenerate }, icon('refresh'), h('span', {}, t('gen.again'))),
-      h('button', { type: 'button', class: 'primary', onclick: () => onUse(out.textContent) }, t('gen.use'))),
-  );
-}
-
 // ------------------------------------------------------------------ form
 function loginForm(initial, onSave, ctx) {
   const name = h('input', { type: 'text', value: initial?.name || '', maxlength: LOGIN_LIMITS.name, placeholder: t('pm.namePh'), autocomplete: 'off' });
@@ -143,12 +96,12 @@ function loginForm(initial, onSave, ctx) {
   const genBtn = h('button', { type: 'button', class: 'ghost small' }, icon('refresh'), h('span', {}, t('gen.title')));
   genBtn.addEventListener('click', () => {
     if (genSlot.firstChild) { genSlot.replaceChildren(); return; }
-    genSlot.replaceChildren(generatorPanel((pw) => {
+    setChildren(genSlot, generatorPanel({ copy: ctx.copy, onUse: (pw) => {
       password.value = pw;
       password.type = 'text';
       password.dispatchEvent(new Event('input'));
       genSlot.replaceChildren();
-    }));
+    } }));
   });
   const btn = h('button', { type: 'submit', class: 'primary' }, t('common.save'));
   return h('form', { class: 'stack', autocomplete: 'off', onsubmit: async (e) => {
@@ -211,7 +164,7 @@ export function loginDialog(entry, ctx) {
     const show = () => {
       const d = entry.data;
       const copyPw = async () => { if (await guard(entry, ctx, unlocked)) ctx.copy(d.password, t('pm.pwCopied')); };
-      body.replaceChildren(
+      setChildren(body, 
         field(t('pm.username'), d.username, { copyText: () => ctx.copy(d.username, t('pm.userCopied')) }),
         field(t('pm.password'), d.password, { secret: true, mono: true, copyText: copyPw, onReveal: () => guard(entry, ctx, unlocked) }),
         ...d.urls.map((u) => h('div', { class: 'field' }, h('div', { class: 'fieldlabel' }, t('pm.url')),
@@ -234,7 +187,7 @@ export function loginDialog(entry, ctx) {
     };
     const edit = async () => {
       if (!(await guard(entry, ctx, unlocked))) return;
-      body.replaceChildren(loginForm(entry.data, async (data) => {
+      setChildren(body, loginForm(entry.data, async (data) => {
         try {
           await V.updateLogin(entry, data);
           toast(t('common.saved'));
@@ -258,12 +211,12 @@ export function passwordsList(list, ctx, onChange) {
       .filter((e) => !q || (e.data && [e.data.name, e.data.username, ...e.data.urls].join(' ').toLowerCase().includes(q)))
       .sort((a, b) => (a.data?.name || '').localeCompare(b.data?.name || ''));
     if (!V.state.logins.length) {
-      list.replaceChildren(h('li', { class: 'empty' }, t('pm.empty'),
+      setChildren(list, h('li', { class: 'empty' }, t('pm.empty'),
         ctx.status.passwordLimit < 1000 ? h('br') : null,
         ctx.status.passwordLimit < 1000 ? h('small', {}, t('pm.emptyFree', { limit: ctx.status.passwordLimit })) : null));
       return;
     }
-    list.replaceChildren(...items.map((e) => {
+    setChildren(list, ...items.map((e) => {
       if (e.error) {
         return h('li', { class: 'entry broken' }, h('div', {}, h('strong', {}, t('vault.broken')), h('small', { class: 'muted' }, t('vault.brokenSub'))),
           h('button', { class: 'ghost', type: 'button', onclick: async () => {
@@ -321,13 +274,13 @@ export function healthDialog(ctx) {
           for (const e of logins) {
             try { if (await pwnedCount(e.data.password)) hits.push(e); } catch { failed++; }
           }
-          breached.replaceChildren(section(t('health.breached'), failed ? t('health.breachedPartial', { n: failed }) : t('health.breachedHint'), hits));
+          setChildren(breached, section(t('health.breached'), failed ? t('health.breachedPartial', { n: failed }) : t('health.breachedHint'), hits));
         }));
         breached.append(h('h3', {}, t('health.breached')), h('p', { class: 'muted small' }, t('health.breachedHint')), btn);
       } else {
         breached.append(h('p', { class: 'muted small' }, ctx.status.hibp ? t('health.hibpOff') : t('health.hibpDisabled')));
       }
-      body.replaceChildren(
+      setChildren(body, 
         h('p', {}, t('health.summary', { total: logins.length })),
         section(t('health.weak'), t('health.weakHint'), weak),
         section(t('health.reused'), t('health.reusedHint'), reused),

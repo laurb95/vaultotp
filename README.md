@@ -22,12 +22,22 @@ The interface is available in **English and Romanian** (browser language by
 default; switch in the footer or Settings). Strings live in `client/src/i18n.js`;
 `test/i18n.test.js` fails if a key is missing in either language.
 
+## Pages and tools
+
+- `/help` and `/help/en`: the user guide as static pages (no JavaScript, signed with the build).
+- `/privacy` and `/terms`: the otp.bbutech.ro operator's legal pages, only with `LEGAL_PAGES=1`.
+- In the app: a LastPass-style **password generator** (vault toolbar) and a **master password generator** with live strength and match checks.
+
 ## Updates and releases
 
 Updates come from GitHub releases (signed tags). On a server:
 `deploy/update.sh latest <private|hosted>`. Full procedure, rollback and release
 verification: **[docs/UPDATING.md](docs/UPDATING.md)** · **[Română](docs/UPDATING.ro.md)**.
 What changed in each version: **[CHANGELOG.md](CHANGELOG.md)**.
+
+## How security is tested
+
+User-facing overview (no attack details): [docs/SECURITY_TESTING.md](docs/SECURITY_TESTING.md) · [Română](docs/SECURITY_TESTING.ro.md).
 
 ## Security review
 

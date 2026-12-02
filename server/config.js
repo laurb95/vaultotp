@@ -50,7 +50,12 @@ export function loadConfig(env = process.env) {
     return u.href;
   };
 
+  // Built-in legal pages (/privacy, /terms) are the otp.bbutech.ro operator's
+  // texts; other operators leave LEGAL_PAGES off and link their own pages.
+  const legalPages = (env.LEGAL_PAGES || '0') === '1';
+
   return {
+    legalPages,
     // 'token': accounts only via console-issued enrollment tokens (private / self-hosted).
     // 'open' : anyone who can reach the server may create an account (public free tier).
     registration,
@@ -64,8 +69,8 @@ export function loadConfig(env = process.env) {
     signupsPerIpPerHour: int('SIGNUPS_PER_IP_PER_HOUR', 5, 1, 1000),
     eventRetentionDays: int('EVENT_RETENTION_DAYS', 90, 1, 3650),
     sourceUrl: optUrl('SOURCE_URL'),
-    privacyUrl: optUrl('PRIVACY_URL'),
-    termsUrl: optUrl('TERMS_URL'),
+    privacyUrl: optUrl('PRIVACY_URL') || (legalPages ? '/privacy' : null),
+    termsUrl: optUrl('TERMS_URL') || (legalPages ? '/terms' : null),
     origin,
     rpID,
     rpName: env.RP_NAME || 'VaultOTP',
