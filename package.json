@@ -18,7 +18,7 @@
   "license": "MIT",
   "dependencies": {
     "@fastify/cookie": "^11.1.5",
-    "@fastify/helmet": "^13.2.0",
+    "@fastify/helmet": "^13.2.1",
     "@fastify/rate-limit": "^11.3.0",
     "@fastify/static": "^11.0.0",
     "@simplewebauthn/server": "^14.1.0",
@@ -33,7 +33,7 @@
     "hash-wasm": "^4.13.0",
     "jsqr": "^1.4.0",
     "marked": "^18.4.0",
-    "playwright-core": "^1.65.1"
+    "playwright-core": "^1.65.2"
   },
   "private": true,
   "type": "module",
