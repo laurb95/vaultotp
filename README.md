@@ -160,6 +160,8 @@ See [docs/UPDATING.md](docs/UPDATING.md): `deploy/update.sh latest private`.
 
 Behind Cloudflare (proxied DNS): set `BEHIND_CLOUDFLARE=1` in `.env.hosted`, put a Cloudflare Origin Certificate in `deploy/hosted/origin/`, use `deploy/hosted/nftables-cloudflare.conf`, and turn off every Cloudflare feature that rewrites HTML/JS.
 
+Behind an existing reverse proxy that already terminates TLS (TLS and the public IP stay on that proxy): run only the app with `deploy/proxied/docker-compose.yml` (`deploy/update.sh latest proxied`), set `HOST` to the app host's private address, `PORT`, and `TRUST_PROXY` to the proxy's address (plus the Cloudflare ranges if Cloudflare is in front), allow the port only from the proxy, and add `deploy/proxied/Caddyfile.snippet` (or the equivalent) to the proxy.
+
 ```bash
 cp .env.hosted.example .env.hosted   # edit domain, links, limits
 docker compose -f deploy/hosted/docker-compose.yml up -d --build
