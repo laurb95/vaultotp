@@ -7,5 +7,5 @@ din build-ul semnat, deci orice modificare a lor apare într-o versiune nouă.
 
 Fapte confirmate de proprietar (02.12.2026), folosite în text: serverul este pe
 infrastructura BBU TECH SRL din Iași; copiile de rezervă sunt păstrate 7 zile; jurnalele
-de acces ale proxy-ului (Caddy pe OPNsense) sunt păstrate 7 zile; vârsta minimă 16 ani.
+de acces ale proxy-ului sunt păstrate 7 zile; vârsta minimă 16 ani.
 Recomandare: verificare juridică a textelor înainte de lansarea publică.

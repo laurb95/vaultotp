@@ -1,6 +1,6 @@
-# App only, behind an existing reverse proxy that terminates TLS (e.g. otp.bbutech.ro:
-# Cloudflare -> the *.bbutech.ro Caddy -> this host). Settings in ../../.env.hosted:
-#   HOST=10.1.1.4         address to listen on (this host's LAN IP, not 0.0.0.0)
+# App only, behind an existing reverse proxy that terminates TLS (e.g.
+# Cloudflare -> your existing Caddy -> this host). Settings in ../../.env.hosted:
+#   HOST=192.0.2.10       address to listen on (this host's private IP, not 0.0.0.0)
 #   PORT=5000
 #   TRUST_PROXY=<IP of the proxy>,<Cloudflare ranges>   peers whose X-Forwarded-For is trusted
 #   (proxy IP first; with Cloudflare in front, also its ranges, so the chain
