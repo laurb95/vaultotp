@@ -18,12 +18,12 @@
   "license": "MIT",
   "dependencies": {
     "@fastify/cookie": "^11.1.5",
-    "@fastify/helmet": "^13.2.0",
+    "@fastify/helmet": "^13.2.1",
     "@fastify/rate-limit": "^11.3.0",
     "@fastify/static": "^11.0.0",
-    "@simplewebauthn/server": "^14.1.0",
+    "@simplewebauthn/server": "^14.2.0",
     "better-sqlite3": "^13.2.0",
-    "fastify": "^5.12.8"
+    "fastify": "^5.12.9"
   },
   "devDependencies": {
     "@zxcvbn-ts/core": "^4.3.0",
@@ -32,8 +32,8 @@
     "esbuild": "^0.28.2",
     "hash-wasm": "^4.13.0",
     "jsqr": "^1.4.0",
-    "marked": "^18.4.0",
-    "playwright-core": "^1.65.1"
+    "marked": "^18.4.1",
+    "playwright-core": "^1.66.0"
   },
   "private": true,
   "type": "module",
